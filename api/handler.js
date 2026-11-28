@@ -103,6 +103,7 @@ const AUTH_REQUIRED_ROUTES = new Set([
   // slot generation, funder config. /api/gp-slots, /api/gp-book, and
   // /api/gp-booking-lookup are anon, flag-gated inline.
   'admin-gp-config',
+  'admin-enrolment',
   // NOT here:
   //   patients         — action=create/lookup are anon triage; guarded inside
   //   spo2-calibrations — GET is public, POST guards inside (VitalsValidate)
@@ -472,6 +473,7 @@ const ROUTES = {
   'gp-book':                   () => import('./_gp-book.js'),
   'gp-booking-lookup':         () => import('./_gp-booking-lookup.js'),
   'admin-gp-config':           () => import('./_admin-gp-config.js'),
+  'admin-enrolment':           () => import('./_admin-enrolment.js'),
   'promo-codes':               () => import('./_promo-codes.js'),
 }
 
