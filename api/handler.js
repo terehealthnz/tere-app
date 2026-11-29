@@ -106,6 +106,10 @@ const AUTH_REQUIRED_ROUTES = new Set([
   // /api/gp-booking-lookup are anon, flag-gated inline.
   'admin-gp-config',
   'admin-enrolment',
+  // Phase 5 GP PMS: quarterly PHO capitation claim ledger (money movement).
+  // Reads are is_admin OR is_billing_admin; generate / approve / mark_invoiced
+  // / mark_paid / cancel are is_admin-only (enforced inside the endpoint).
+  'capitation-claims',
   // Phase 4 GP PMS: population-level recall campaigns (SMS/email/call "come
   // in for your flu jab", "overdue cervical screen", etc.). Admin-gated
   // inside the endpoint; approve + fire are is_admin-only (billing_admin
@@ -115,6 +119,10 @@ const AUTH_REQUIRED_ROUTES = new Set([
   // one roundtrip for Sections A/B/C on /clinician/recalls). Mutations
   // go through sibling endpoints (recall-campaigns, ltc-care-plans).
   'recall-dashboard',
+  // GP-PMS Phase 5: PHO quarterly reporting (enrolment roll + recall
+  // completion + LTC reviews + demographic breakdown). Admin + billing_admin
+  // can list/preview/export; only is_admin can `generate` a saved snapshot.
+  'pho-quarterly-reports',
   // NOT here:
   //   patient-repeat-rx — anon POST with NHI+DOB match; guarded inside
   //   patients         — action=create/lookup are anon triage; guarded inside
@@ -377,6 +385,7 @@ const ROUTES = {
   'cron-retrain-bp-v3':        () => import('./_cron-retrain-bp-v3.js'),
   'cron-interview-reminders':  () => import('./_cron-interview-reminders.js'),
   'cron-retention-purge':      () => import('./_cron-retention-purge.js'),
+  'cron-send-recalls':         () => import('./_cron-send-recalls.js'),
   'cron-complaint-deadlines':  () => import('./_cron-complaint-deadlines.js'),
   'patient-correction-request': () => import('./_patient-correction-request.js'),
   'patient-portal':             () => import('./_patient-portal.js'),
@@ -501,8 +510,10 @@ const ROUTES = {
   'gp-booking-lookup':         () => import('./_gp-booking-lookup.js'),
   'admin-gp-config':           () => import('./_admin-gp-config.js'),
   'admin-enrolment':           () => import('./_admin-enrolment.js'),
+  'capitation-claims':         () => import('./_capitation-claims.js'),
   'recall-campaigns':          () => import('./_recall-campaigns.js'),
   'recall-dashboard':          () => import('./_recall-dashboard.js'),
+  'pho-quarterly-reports':     () => import('./_pho-quarterly-reports.js'),
   'patient-enrolment-own':     () => import('./_patient-enrolment-own.js'),
   'patient-repeat-rx':         () => import('./_patient-repeat-rx.js'),
   'promo-codes':               () => import('./_promo-codes.js'),

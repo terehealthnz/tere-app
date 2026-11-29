@@ -27,6 +27,8 @@ import PeerReviewPanel from './PeerReviewPanel'
 import NhiLookup from './NhiLookup'
 import EnrolmentPanel from './EnrolmentPanel'
 import RecallCampaignsPanel from './RecallCampaignsPanel'
+import CapitationPanel from './CapitationPanel'
+import PhoReportingPanel from './PhoReportingPanel'
 import { isNZ } from '../../lib/region'
 import { providerLogout } from '../../lib/providerLogout'
 
@@ -8956,6 +8958,8 @@ function AdminBody() {
             { id:'patients',     label:'👥 Patients' },
             { id:'enrolment',    label:'📋 Enrolment' },
             { id:'recalls_campaigns', label:'📢 Campaigns' },
+            { id:'capitation_claims', label:'💰 Capitation' },
+            { id:'pho_reporting', label:'📊 PHO Reporting' },
             { id:'gp_config',    label:'🗓 GP Config' },
           ]
           return (
@@ -9044,6 +9048,8 @@ function AdminBody() {
             case 'patients':   return <AdminPatients embedded />
             case 'enrolment':  return <EnrolmentPanel />
             case 'recalls_campaigns': return <RecallCampaignsPanel />
+            case 'capitation_claims': return <CapitationPanel />
+            case 'pho_reporting': return <PhoReportingPanel />
             case 'gp_config':  return <Suspense fallback={<div style={{ padding:'2rem', color:'#6B7280' }}>Loading GP config...</div>}><AdminGpConfig /></Suspense>
             default:           return <OverviewDashboard setAdminTab={setAdminTab} />
           }
