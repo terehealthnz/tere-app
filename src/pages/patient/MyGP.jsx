@@ -42,7 +42,31 @@ async function fetchEnrolment(token) {
   return data.enrolment || null
 }
 
+// Phase 4: patient's own active LTC care plans. Silent-fail (returns []) so a
+// transient error never breaks the headline enrolment card.
+async function fetchCarePlans(token, patientId) {
+  if (!token || !patientId) return []
+  try {
+    const r = await fetch(`/api/ltc-care-plans?patient_id=${encodeURIComponent(patientId)}`, {
+      headers: { 'x-patient-token': token },
+    })
+    if (!r.ok) return []
+    const data = await r.json().catch(() => ({}))
+    return Array.isArray(data.care_plans) ? data.care_plans : []
+  } catch { return [] }
+}
+
 // ── Concession label mapping ────────────────────────────────────────────────
+
+// Minimal condition map for the patient-side "your reviews" section. Mirror
+// of the provider-side CONDITIONS table (LtcCarePlanCard.jsx) but only the
+// emoji + label are needed here — patient sees server-rendered condition_label.
+const PATIENT_CONDITION_EMOJI = {
+  diabetes_t2: '💉', diabetes_t1: '💉', hypertension: '🩺', cvd: '❤️',
+  copd: '🫁', asthma: '🫁', ckd: '🧪', warfarin: '🩸',
+  mental_health: '🧠', gout: '🦶', heart_failure: '❤️',
+  atrial_fib: '❤️', chronic_pain: '💢', other: '📋',
+}
 
 const CONCESSION_LABELS = {
   none: 'Standard patient',
@@ -119,7 +143,67 @@ function SignInRequest({ email, setEmail, dob, setDob, error, onSubmit }) {
 
 // ── Enrolled view ──────────────────────────────────────────────────────────
 
-function EnrolledView({ enrolment }) {
+// Patient-side care-plan reviews preview. Mounts above Quick actions.
+// Hides itself entirely if there are no active plans (empty state is handled
+// by just not rendering — portal stays clean for patients without LTCs).
+function CarePlanReviewsSection({ token, patientId }) {
+  const [plans, setPlans] = useState(null)   // null = loading, [] = none, [...] = plans
+
+  useEffect(() => {
+    let cancelled = false
+    if (!token || !patientId) { setPlans([]); return }
+    ;(async () => {
+      const rows = await fetchCarePlans(token, patientId)
+      if (!cancelled) setPlans(rows)
+    })()
+    return () => { cancelled = true }
+  }, [token, patientId])
+
+  // Empty state → don't render the section at all (per spec: keep portal clean)
+  if (!plans || plans.length === 0) return null
+
+  const today = new Date(); today.setHours(0,0,0,0)
+  function reviewPill(next) {
+    if (!next) return null
+    const n = new Date(next); n.setHours(0,0,0,0)
+    const days = Math.round((n.getTime() - today.getTime()) / 86400000)
+    if (days < 0) return { label: 'Overdue', bg: '#FEE2E2', fg: '#991B1B' }
+    if (days <= 14) return { label: 'Due', bg: '#FEF3C7', fg: '#92400E' }
+    return null
+  }
+
+  const sectionCardLocal = { background: 'white', border: '1.5px solid #E2E8F0', borderRadius: 12, padding: '1.25rem', marginBottom: '1rem' }
+  const titleLocal = { color: NAVY, fontSize: '1rem', margin: '0 0 .75rem', fontWeight: 700 }
+  const pillBaseLocal = { fontSize: '.6875rem', fontWeight: 700, padding: '2px 10px', borderRadius: 99, whiteSpace: 'nowrap' }
+
+  return (
+    <div style={sectionCardLocal}>
+      <h2 style={titleLocal}>Your long-term condition reviews</h2>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '.5rem' }}>
+        {plans.map(p => {
+          const pill = reviewPill(p.next_review_date)
+          const emoji = PATIENT_CONDITION_EMOJI[p.condition_code] || '📋'
+          const label = p.condition_label || p.condition_code
+          return (
+            <div key={p.id} style={{ display: 'flex', alignItems: 'center', gap: '.625rem', padding: '.625rem .75rem', background: '#F8FAFC', borderRadius: 10, border: '1px solid #E2E8F0', fontSize: '.875rem' }}>
+              <span style={{ fontSize: '1.125rem' }} aria-hidden="true">{emoji}</span>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontWeight: 700, color: NAVY }}>{label}</div>
+                <div style={{ fontSize: '.75rem', color: '#6B7280' }}>Next review: {nzDate(p.next_review_date)}</div>
+              </div>
+              {pill && <span style={{ ...pillBaseLocal, background: pill.bg, color: pill.fg }}>{pill.label}</span>}
+            </div>
+          )
+        })}
+      </div>
+      <p style={{ fontSize: '.75rem', color: '#6B7280', marginTop: '.75rem', marginBottom: 0 }}>
+        We'll be in touch when a review is due. You can also book early from the panel below.
+      </p>
+    </div>
+  )
+}
+
+function EnrolledView({ enrolment, token, patientId }) {
   const prov = enrolment.nominated_provider || {}
   const pho = enrolment.pho_contract || {}
   const providerFull = [prov.first_name, prov.last_name].filter(Boolean).join(' ') || 'Your Tere GP'
@@ -171,6 +255,8 @@ function EnrolledView({ enrolment }) {
           </div>
         )}
       </div>
+
+      <CarePlanReviewsSection token={token} patientId={patientId} />
 
       <div style={sectionCard}>
         <h2 style={sectionTitle}>Quick actions</h2>
@@ -375,7 +461,7 @@ export default function MyGP() {
             )}
 
             {!enrolmentLoading && !enrolmentError && enrolmentLoaded && enrolment && (
-              <EnrolledView enrolment={enrolment} />
+              <EnrolledView enrolment={enrolment} token={session?.token} patientId={session?.patient?.id} />
             )}
 
             {!enrolmentLoading && !enrolmentError && enrolmentLoaded && !enrolment && (

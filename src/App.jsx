@@ -149,6 +149,7 @@ const GpCoverBook         = lazy(() => import('./pages/public/GpCoverBook'))
 const GpCoverJoin         = lazy(() => import('./pages/public/GpCoverJoin'))
 const AdminStateLicenses  = lazy(() => import('./pages/clinician/AdminStateLicenses'))
 const ProviderInbox       = lazy(() => import('./pages/clinician/ProviderInbox'))
+const RecallDashboard     = lazy(() => import('./pages/clinician/RecallDashboard'))
 const Employers           = lazy(() => import('./pages/Employers'))
 const PrivacyPolicy       = lazy(() => import('./pages/PrivacyPolicy'))
 const Terms               = lazy(() => import('./pages/Terms'))
@@ -384,6 +385,7 @@ export default function App() {
         <Route path="/clinician/admin/state-licenses" element={<AdminStateLicenses />} />
         <Route path="/clinician/admin/gp-config"      element={<AdminGpConfig />} />
         <Route path="/clinician/inbox"                element={<ProviderInbox />} />
+        <Route path="/clinician/recalls"              element={<RecallDashboard />} />
         <Route path="/clinician/consult/:id"  element={<ConsultView />} />
         <Route path="/clinician/notes/:id"    element={<NotesCompletion />} />
         <Route path="/careers"                element={<Careers />} />

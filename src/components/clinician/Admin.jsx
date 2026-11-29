@@ -26,6 +26,7 @@ import VendorSlaMetrics from './VendorSlaMetrics'
 import PeerReviewPanel from './PeerReviewPanel'
 import NhiLookup from './NhiLookup'
 import EnrolmentPanel from './EnrolmentPanel'
+import RecallCampaignsPanel from './RecallCampaignsPanel'
 import { isNZ } from '../../lib/region'
 import { providerLogout } from '../../lib/providerLogout'
 
@@ -8954,6 +8955,7 @@ function AdminBody() {
             { id:'research',     label:'🔬 Research' },
             { id:'patients',     label:'👥 Patients' },
             { id:'enrolment',    label:'📋 Enrolment' },
+            { id:'recalls_campaigns', label:'📢 Campaigns' },
             { id:'gp_config',    label:'🗓 GP Config' },
           ]
           return (
@@ -9041,6 +9043,7 @@ function AdminBody() {
             case 'research':   return <AdminResearch embedded />
             case 'patients':   return <AdminPatients embedded />
             case 'enrolment':  return <EnrolmentPanel />
+            case 'recalls_campaigns': return <RecallCampaignsPanel />
             case 'gp_config':  return <Suspense fallback={<div style={{ padding:'2rem', color:'#6B7280' }}>Loading GP config...</div>}><AdminGpConfig /></Suspense>
             default:           return <OverviewDashboard setAdminTab={setAdminTab} />
           }

@@ -8,6 +8,7 @@ import EncounterActionBar from '../../components/clinician/EncounterActionBar'
 import PatientPresenceGateModal from '../../components/clinician/PatientPresenceGateModal'
 import { getPatientPresence } from '../../lib/patientPresence'
 import StructuredHistoryCard from '../../components/clinician/StructuredHistoryCard'
+import LtcCarePlanCard from '../../components/clinician/LtcCarePlanCard'
 import SendBackToQueueModal from '../../components/clinician/SendBackToQueueModal'
 import PatientAccessHistoryModal from '../../components/clinician/PatientAccessHistoryModal'
 import CreateProviderTaskModal from '../../components/clinician/CreateProviderTaskModal'
@@ -1854,6 +1855,14 @@ export default function ClinicianPatient() {
             />
           </>
         })()}
+
+        {/* Long-term-condition care plans (Phase 4 GP-PMS, 2026-11-28).
+            Structured goals / targets / medications / review cadence per
+            condition. Sits alongside the free-text structured history above
+            but lives in ltc_care_plans and powers the recall + capitation
+            review loop. Renders even when patient.id isn't attached yet
+            (no-patient state is an empty card). */}
+        <LtcCarePlanCard patientId={patient?.id || consult?.patient_id || null} currentProviderId={providerId || null} />
 
         {/* Past prescriptions across all this patient's consults. Renders
             always (with "None on record" when empty) so the provider has an

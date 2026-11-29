@@ -75,6 +75,8 @@ const AUTH_REQUIRED_ROUTES = new Set([
   'patient-documents',
   // Structured patient history — allergens, medications, conditions (task #223)
   'patient-allergens', 'patient-medications', 'patient-conditions',
+  // LTC care plans — per-patient per-condition structured review loop (Phase 4, 2026-11-28)
+  'ltc-care-plans',
   // Provider MFA — enroll / verify / disable own TOTP (2026-08-04)
   'provider-mfa',
   // Admin listing of provider login sessions. NB: provider-logout is deliberately
@@ -104,6 +106,15 @@ const AUTH_REQUIRED_ROUTES = new Set([
   // /api/gp-booking-lookup are anon, flag-gated inline.
   'admin-gp-config',
   'admin-enrolment',
+  // Phase 4 GP PMS: population-level recall campaigns (SMS/email/call "come
+  // in for your flu jab", "overdue cervical screen", etc.). Admin-gated
+  // inside the endpoint; approve + fire are is_admin-only (billing_admin
+  // can read + draft but cannot flip outbound spend).
+  'recall-campaigns',
+  // GP-PMS Phase 4: provider-facing recall dashboard aggregator (GET-only,
+  // one roundtrip for Sections A/B/C on /clinician/recalls). Mutations
+  // go through sibling endpoints (recall-campaigns, ltc-care-plans).
+  'recall-dashboard',
   // NOT here:
   //   patient-repeat-rx — anon POST with NHI+DOB match; guarded inside
   //   patients         — action=create/lookup are anon triage; guarded inside
@@ -164,6 +175,8 @@ const PATIENT_TOKEN_READ_ROUTES = new Set([
   'lab-orders',
   'radiology-reports',
   'patient-enrolment-own',
+  // Phase 4 — patient sees their own active LTC care plans on /patient/gp
+  'ltc-care-plans',
 ])
 
 // ── Rate limiting (in-memory, per instance) ──────────────────────────────────
@@ -322,6 +335,7 @@ const ROUTES = {
   'patient-allergens':         () => import('./_patient-allergens.js'),
   'patient-medications':       () => import('./_patient-medications.js'),
   'patient-conditions':        () => import('./_patient-conditions.js'),
+  'ltc-care-plans':            () => import('./_ltc-care-plans.js'),
   'provider-mfa':              () => import('./_provider-mfa.js'),
   'team-messages':             () => import('./_team-messages.js'),
   'join-room':                 () => import('./_join-room.js'),
@@ -487,6 +501,8 @@ const ROUTES = {
   'gp-booking-lookup':         () => import('./_gp-booking-lookup.js'),
   'admin-gp-config':           () => import('./_admin-gp-config.js'),
   'admin-enrolment':           () => import('./_admin-enrolment.js'),
+  'recall-campaigns':          () => import('./_recall-campaigns.js'),
+  'recall-dashboard':          () => import('./_recall-dashboard.js'),
   'patient-enrolment-own':     () => import('./_patient-enrolment-own.js'),
   'patient-repeat-rx':         () => import('./_patient-repeat-rx.js'),
   'promo-codes':               () => import('./_promo-codes.js'),

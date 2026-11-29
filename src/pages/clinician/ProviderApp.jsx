@@ -8,6 +8,7 @@ import ProviderEarnings from './ProviderEarnings'
 import ImagingReviewsPending from '../../components/clinician/ImagingReviewsPending.jsx'
 import MfaEnrollModal from '../../components/clinician/MfaEnrollModal.jsx'
 import TereChatTab, { useTereChatUnread } from '../../components/clinician/TereChatTab.jsx'
+import { useRecallResponsesCount } from './RecallDashboard'
 import PracticeModeBanner from '../../components/clinician/PracticeModeBanner.jsx'
 import { providerLogout } from '../../lib/providerLogout'
 import { getPatientPresence, presencePillStyle, presenceLabel } from '../../lib/patientPresence'
@@ -1436,6 +1437,10 @@ function PMSTab({ navigate }) {
 function MenuTab({ navigate, displayName, isAdmin }) {
   const [showMfa, setShowMfa] = useState(false)
   const providerId = sessionStorage.getItem('providerId')
+  // GP-PMS Phase 4: recall-responses badge polls /api/recall-dashboard every
+  // 5 min. Not realtime — population recalls aren't time-critical. The red
+  // dot flags "N people have replied YES to a campaign; please triage".
+  const recallCount = useRecallResponsesCount()
   function signOut() {
     providerLogout()
     navigate('/clinician')
@@ -1448,6 +1453,7 @@ function MenuTab({ navigate, displayName, isAdmin }) {
     { label:'Earnings — payment records', icon:'💰', action:()=>navigate('/provider/earnings'), color:'#374151' },
     ...(isUS() ? [{ label:'US state licenses', icon:'🪪', action:()=>navigate('/clinician/state-licenses'), color:'#374151' }] : []),
     { label:'Inbox — results & referrals', icon:'📥', action:()=>navigate('/clinician/inbox'), color:'#374151' },
+    { label:'Recalls', icon:'📢', action:()=>navigate('/clinician/recalls'), color:'#374151', badge: recallCount > 0 },
     { label:'Change password', icon:'🔑', action:()=>navigate('/clinician/change-password'), color:'#374151' },
     { label:'Two-factor authentication', icon:'🛡', action:()=>setShowMfa(true), color:'#374151' },
     { label:'Sign out', icon:'→', action:signOut, color:'#DC2626' },
@@ -1464,8 +1470,13 @@ function MenuTab({ navigate, displayName, isAdmin }) {
       <div style={{ background:'white', borderRadius:16, border:'1px solid #E2E8F0', overflow:'hidden' }}>
         {items.map((item,i) => (
           <button key={item.label} onClick={item.action}
-            style={{ width:'100%', background:'none', border:'none', borderBottom: i<items.length-1 ? '1px solid #F3F4F6' : 'none', padding:'1rem 1.25rem', display:'flex', alignItems:'center', gap:'1rem', cursor:'pointer', fontFamily:FF, textAlign:'left', minHeight:56 }}>
-            <span style={{ fontSize:'1.25rem', width:28, textAlign:'center' }}>{item.icon}</span>
+            style={{ width:'100%', background:'none', border:'none', borderBottom: i<items.length-1 ? '1px solid #F3F4F6' : 'none', padding:'1rem 1.25rem', display:'flex', alignItems:'center', gap:'1rem', cursor:'pointer', fontFamily:FF, textAlign:'left', minHeight:56, position:'relative' }}>
+            <span style={{ fontSize:'1.25rem', width:28, textAlign:'center', position:'relative' }}>
+              {item.icon}
+              {item.badge && (
+                <span style={{ position:'absolute', top:-2, right:-2, width:8, height:8, borderRadius:'50%', background:'#DC2626', border:'1.5px solid white' }} />
+              )}
+            </span>
             <span style={{ fontWeight:600, color:item.color, fontSize:'.9375rem' }}>{item.label}</span>
           </button>
         ))}
