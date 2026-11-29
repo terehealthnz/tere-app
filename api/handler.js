@@ -154,6 +154,18 @@ const AUTH_REQUIRED_ROUTES = new Set([
   'windcave-health',
 ])
 
+// Routes where the magic-link patient portal session (x-patient-token header
+// against patient_portal_tokens) is an accepted ALTERNATIVE to provider auth
+// for GET requests only, scoped to the token's own patient_id. Phase 3 of the
+// GP-PMS build (patient self-service portal: labs, imaging, enrolment, meds).
+// Writes still require provider auth — this is a read-only patient surface.
+const PATIENT_TOKEN_READ_ROUTES = new Set([
+  'patient-medications',
+  'lab-orders',
+  'radiology-reports',
+  'patient-enrolment-own',
+])
+
 // ── Rate limiting (in-memory, per instance) ──────────────────────────────────
 const RATE_WINDOWS = new Map() // key → { count, reset }
 const PAYMENT_ROUTES = new Set(['create-payment-intent', 'capture-payment', 'cancel-payment', 'windcave-create-session', 'windcave-query', 'windcave-complete', 'windcave-refund', 'capture-consult'])
@@ -475,6 +487,7 @@ const ROUTES = {
   'gp-booking-lookup':         () => import('./_gp-booking-lookup.js'),
   'admin-gp-config':           () => import('./_admin-gp-config.js'),
   'admin-enrolment':           () => import('./_admin-enrolment.js'),
+  'patient-enrolment-own':     () => import('./_patient-enrolment-own.js'),
   'patient-repeat-rx':         () => import('./_patient-repeat-rx.js'),
   'promo-codes':               () => import('./_promo-codes.js'),
 }
@@ -561,7 +574,24 @@ export default async function handler(req, res) {
   // (for /api/consultation-token patient view), CRON_SECRET (for cron routes),
   // Telnyx/Stripe signature verification (for webhooks), and rate-limits + a
   // narrow column allowlist for the anonymous patient flow endpoints.
-  if (AUTH_REQUIRED_ROUTES.has(route)) {
+  // Patient portal self-read bypass — Phase 3 of the GP-PMS build. A valid
+  // magic-link patient session (x-patient-token header → patient_portal_tokens
+  // row that's been used + not expired) grants read-only access to the
+  // patient's OWN rows on a whitelist of endpoints. Scoped to the token's
+  // patient_id inside each endpoint. Writes still fall through to guardProvider.
+  //
+  // Must run BEFORE AUTH_REQUIRED_ROUTES/guardProvider — otherwise MFA-gated
+  // provider auth rejects patient callers that have no provider session.
+  if (req.method === 'GET' && PATIENT_TOKEN_READ_ROUTES.has(route) &&
+      (req.headers['x-patient-token'] || req.headers['X-Patient-Token'])) {
+    const { verifyPatientPortalToken } = await import('./_patient-token-auth.js')
+    const patientAuth = await verifyPatientPortalToken(req)
+    if (!patientAuth) {
+      return res.status(401).json({ error: 'Invalid or expired patient session.' })
+    }
+    req.patientAuth = patientAuth
+    // Skip provider auth + MFA checks — this request is patient-session-authed.
+  } else if (AUTH_REQUIRED_ROUTES.has(route)) {
     const { guardProvider } = await import('./_auth.js')
     const auth = await guardProvider(req, res)
     if (!auth) return

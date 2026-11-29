@@ -138,11 +138,23 @@ function Hero() {
               boxShadow: '0 8px 24px rgba(249,115,22,.35)',
               letterSpacing: '.01em',
             }}>Start consultation</a>
-            <a href="#how-it-works" style={{
+            {/* Secondary CTA for the scheduled-GP flow (Phase 3 PMS). The
+                /book route itself is runtime-gated by the server-side
+                gp_scheduled_booking_enabled flag; if off, patients landing
+                there see the "not yet live" screen rather than an error.
+                Kept visually subordinate to the acute/orange CTA because
+                most inbound traffic is still same-day care. */}
+            <Link to="/book" style={{
               background: 'white', color: BRAND.navy, textDecoration: 'none',
               padding: '1rem 2rem', borderRadius: 99, fontSize: '1rem', fontWeight: 700,
               fontFamily: 'Plus Jakarta Sans, sans-serif',
               border: `1.5px solid ${BRAND.navy}`,
+            }}>Book an appointment</Link>
+            <a href="#how-it-works" style={{
+              background: 'transparent', color: BRAND.navy, textDecoration: 'none',
+              padding: '1rem 2rem', borderRadius: 99, fontSize: '1rem', fontWeight: 700,
+              fontFamily: 'Plus Jakarta Sans, sans-serif',
+              border: `1.5px solid rgba(13,43,69,.3)`,
             }}>How it works</a>
           </div>
           <div style={{

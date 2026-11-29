@@ -2,16 +2,15 @@
 // See _patient-allergens.js for the shared shape.
 //
 // Auth model:
-//   - Default: provider session (guardProvider) — read + write
-//   - Patient self-read: x-patient-token header (patient_portal_tokens
-//     row that's been verified) grants a READ-ONLY view of the patient's
-//     OWN medications. The patientId query param must match the token's
-//     patient_id — otherwise 403. This powers the /patient/medications
-//     page (MyMedications.jsx) for the repeat-Rx flow.
+//   - Default: provider session (guardProvider, applied by handler.js) —
+//     read + write
+//   - Patient self-read: x-patient-token header set by the magic-link
+//     patient portal grants a READ-ONLY view of the patient's OWN
+//     medications. handler.js validates the token and sets req.patientAuth
+//     before this endpoint runs. The patientId query param must match
+//     req.patientAuth.patient_id — otherwise 403. Powers MyMedications.jsx.
 
 import { createClient } from '@supabase/supabase-js'
-import { createHash } from 'crypto'
-import { guardProvider } from './_auth.js'
 import { resolveDataMode } from './_provider-access-gate.js'
 import { writeAuditEvent } from './_audit-write.js'
 
@@ -35,50 +34,30 @@ function project(raw) {
   return patch
 }
 
-function sha256hex(s) { return createHash('sha256').update(s, 'utf8').digest('hex') }
-
-// Validate an x-patient-token header against patient_portal_tokens.
-// Returns the token row (incl patient_id) if valid + session-active.
-// Mirrors the authorised() helper in _patient-portal.js.
-async function resolvePatientToken(supabase, req) {
-  const raw = req.headers?.['x-patient-token'] || req.headers?.['X-Patient-Token']
-  if (!raw) return null
-  const { data: row } = await supabase
-    .from('patient_portal_tokens')
-    .select('id, patient_id, patient_nhi, used_at, expires_at')
-    .eq('token_hash', sha256hex(String(raw)))
-    .maybeSingle()
-  if (!row) return null
-  if (!row.used_at) return null  // token not yet burned via /verify
-  if (new Date(row.expires_at) < new Date()) return null
-  return row
-}
-
 export default async function handler(req, res) {
   const supabase = admin()
 
-  // Patient self-read path — GET only, scoped to own patient_id.
-  if (req.method === 'GET') {
-    const patientToken = await resolvePatientToken(supabase, req)
-    if (patientToken) {
-      const { patientId } = req.query || {}
-      if (!patientId) return res.status(400).json({ error: 'patientId query param required' })
-      if (String(patientToken.patient_id) !== String(patientId)) {
-        return res.status(403).json({ error: 'Patient session can only read own medications.' })
-      }
-      // is_practice filter — patient self-read excludes practice-mode rows.
-      const { data, error } = await supabase
-        .from('patient_medications').select('*').eq('patient_id', patientId).eq('is_practice', false)
-        .order('is_active', { ascending: false }).order('created_at', { ascending: false })
-      if (error) { console.error('[patient-medications] patient read failed:', error); return res.status(500).json({ error: 'Server error' }) }
-      return res.status(200).json({ medications: data || [] })
+  // Patient self-read path — handler.js has validated the x-patient-token
+  // header and stashed req.patientAuth. Scope strictly to the token's
+  // patient_id and exclude practice-mode rows.
+  if (req.patientAuth) {
+    if (req.method !== 'GET') return res.status(405).json({ error: 'Patient session: GET only' })
+    const { patientId } = req.query || {}
+    if (!patientId) return res.status(400).json({ error: 'patientId query param required' })
+    if (String(req.patientAuth.patient_id) !== String(patientId)) {
+      return res.status(403).json({ error: 'Patient session can only read own medications.' })
     }
+    const { data, error } = await supabase
+      .from('patient_medications').select('*').eq('patient_id', patientId).eq('is_practice', false)
+      .order('is_active', { ascending: false }).order('created_at', { ascending: false })
+    if (error) { console.error('[patient-medications] patient read failed:', error); return res.status(500).json({ error: 'Server error' }) }
+    return res.status(200).json({ medications: data || [] })
   }
 
-  // Provider path (default + all write methods).
-  const auth = await guardProvider(req, res)
-  if (!auth) return
-  // Practice-mode scope for child PHI reads/writes.
+  // Provider path — handler.js has already run guardProvider + MFA check and
+  // stashed req.auth. No need to re-authenticate here.
+  const auth = req.auth
+  if (!auth) return res.status(401).json({ error: 'Auth required' })
   const { practice } = resolveDataMode(auth.provider, req)
 
   if (req.method === 'GET') {

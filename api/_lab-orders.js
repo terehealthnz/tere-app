@@ -43,6 +43,27 @@ function projectColumns(raw) {
 }
 
 export default async function handler(req, res) {
+  // Patient self-read path (Phase 3 GP-PMS). handler.js validates the
+  // x-patient-token header and sets req.patientAuth before this runs.
+  // Scoped strictly to the token's patient_id and non-practice rows.
+  if (req.patientAuth) {
+    if (req.method !== 'GET') return res.status(405).json({ error: 'Patient session: GET only' })
+    const { patient_id } = req.query || {}
+    if (!patient_id) return res.status(400).json({ error: 'patient_id query param required' })
+    if (String(req.patientAuth.patient_id) !== String(patient_id)) {
+      return res.status(403).json({ error: 'Patient session can only read own lab orders.' })
+    }
+    const admin_client = admin()
+    const { data, error } = await admin_client
+      .from('lab_orders')
+      .select(projectColumns(null))
+      .eq('patient_id', patient_id)
+      .eq('is_practice', false)
+      .order('created_at', { ascending: false })
+    if (error) { console.error('[lab-orders] patient read failed:', error); return res.status(500).json({ error: 'Server error' }) }
+    return res.status(200).json({ orders: data || [] })
+  }
+
   const { practice } = resolveDataMode(req.auth?.provider, req)
 
   if (req.method === 'GET') {

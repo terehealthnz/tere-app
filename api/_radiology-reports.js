@@ -22,6 +22,32 @@ const SIGNED_URL_TTL_SECONDS = 60 * 15  // 15-min viewer link
 
 export default async function handler(req, res) {
   const supabase = admin()
+
+  // Patient self-read path (Phase 3 GP-PMS). handler.js validates the
+  // x-patient-token header and sets req.patientAuth before this runs.
+  // Scoped strictly to the token's patient_id and non-practice rows.
+  // Only list-view is exposed to patients; single-report view + signed PDF
+  // URL still gates through the provider path (patients get summary only).
+  if (req.patientAuth) {
+    if (req.method !== 'GET') return res.status(405).json({ error: 'Patient session: GET only' })
+    if (req.query?.id) return res.status(403).json({ error: 'Patient session: list view only' })
+    const { patient_id } = req.query || {}
+    if (!patient_id) return res.status(400).json({ error: 'patient_id query param required' })
+    if (String(req.patientAuth.patient_id) !== String(patient_id)) {
+      return res.status(403).json({ error: 'Patient session can only read own reports.' })
+    }
+    const { data, error } = await supabase
+      .from('radiology_reports')
+      .select('id, received_at, investigation, body_part, impression, status, reviewed_at, sender_name')
+      .eq('patient_id', patient_id)
+      .eq('is_practice', false)
+      .in('status', ['matched', 'reviewed'])  // patients see matched/reviewed only, not unmatched/archived
+      .order('received_at', { ascending: false })
+      .limit(100)
+    if (error) { console.error('[radiology-reports] patient read failed:', error); return res.status(500).json({ error: 'Server error' }) }
+    return res.status(200).json({ reports: data || [] })
+  }
+
   // x-provider-id header removed 2026-09-27 (Blacklock retest). Use cookie-authed provider only.
   const providerId = req.auth?.provider?.id || req.auth?.providerId || null
   // Practice-mode scope for radiology report reads/writes (auth applied at router).

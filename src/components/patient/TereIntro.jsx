@@ -14,6 +14,14 @@ const BETA_ACTIVE_UNTIL = new Date('2026-10-01T00:00:00+13:00')
 export default function TereIntro({ onStart }) {
   const navigate = useNavigate()
   const waitlistMode = useFeatureFlag('waitlist_mode')
+  // Scheduled-GP booking gate (Phase 3 PMS). Previously tied to the
+  // build-time VITE_BOOKING_ENABLED env; migrated to the runtime
+  // feature_flags table so admin can flip it without a redeploy. The server
+  // endpoints (/api/gp-slots, /api/gp-book, /api/gp-booking-lookup) already
+  // consult the same key via _flags-server.js, so the surface is one toggle.
+  // Fail-safe default is OFF until the Supabase row loads — prevents a
+  // network blip from accidentally advertising the booking page.
+  const bookingEnabled = useFeatureFlag('gp_scheduled_booking_enabled')
   const bypass = typeof window !== 'undefined' && sessionStorage.getItem('tere_beta_bypass') === '1'
   const beforeLaunch = Date.now() < BETA_ACTIVE_UNTIL.getTime()
   const [v, setV] = useState(false)
@@ -230,8 +238,7 @@ export default function TereIntro({ onStart }) {
 
       {/* Buttons */}
       {(() => {
-        const queueEnabled   = import.meta.env.VITE_QUEUE_ENABLED === 'true'
-        const bookingEnabled = import.meta.env.VITE_BOOKING_ENABLED === 'true'
+        const queueEnabled = import.meta.env.VITE_QUEUE_ENABLED === 'true'
         return (
         <div style={{ ...anim('2.8s'), display:'flex', flexDirection:'column', gap:'.625rem', width:'100%', maxWidth:320 }}>
           {queueEnabled ? (

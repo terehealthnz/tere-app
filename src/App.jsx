@@ -113,6 +113,8 @@ const RepeatPrescription  = lazy(() => import('./pages/patient/RepeatPrescriptio
 const ForwardRecords      = lazy(() => import('./pages/patient/ForwardRecords'))
 const PatientPortal        = lazy(() => import('./pages/patient/PatientPortal'))
 const MyMedications        = lazy(() => import('./pages/patient/MyMedications'))
+const MyGP                 = lazy(() => import('./pages/patient/MyGP'))
+const MyResults            = lazy(() => import('./pages/patient/MyResults'))
 const WorkLanding          = lazy(() => import('./pages/patient/WorkLanding'))
 const WorkIntake           = lazy(() => import('./pages/patient/WorkIntake'))
 const ArcEntry             = lazy(() => import('./pages/patient/ArcEntry'))
@@ -322,8 +324,12 @@ export default function App() {
         <Route path="/resume/:id"             element={<ResumePayment />} />
         <Route path="/triage-review"          element={<TriageReview />} />
         <Route path="/done"                   element={<PostConsult />} />
-        {/* BOOKING — currently disabled (VITE_BOOKING_ENABLED=false); routes kept for when re-enabled */}
-        <Route path="/book"                   element={<BookAppointment />} />
+        {/* BOOKING — gated at runtime by feature_flags.gp_scheduled_booking_enabled
+            (see src/components/patient/TereIntro.jsx for the CTA gate and
+            api/_gp-slots.js / api/_gp-book.js for the server gate). The /book
+            route below renders <BookGP />. The older <BookAppointment />
+            component ($15 Stripe reservation flow) is intentionally not
+            routed anymore but the file remains for reference. */}
         <Route path="/booking/change"         element={<BookingChange />} />
         <Route path="/booking/change/:id"     element={<BookingChange />} />
         <Route path="/booking/cancel"         element={<BookingCancel />} />
@@ -346,6 +352,8 @@ export default function App() {
         <Route path="/accessibility"          element={<Accessibility />} />
         <Route path="/patient/portal"         element={<PatientPortal />} />
         <Route path="/patient/medications"    element={<MyMedications />} />
+        <Route path="/patient/gp"             element={<MyGP />} />
+        <Route path="/patient/results"        element={<MyResults />} />
         <Route path="/provider"               element={<ProviderApp />} />
         <Route path="/provider/consult/:id"   element={<ProviderConsult />} />
         <Route path="/clinician/patient/:id"  element={<ClinicianPatient />} />

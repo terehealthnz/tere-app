@@ -217,6 +217,31 @@ export default function PatientPortal() {
             <h1 style={{ color: NAVY, fontSize: '1.375rem', margin: 0 }}>Kia ora {session.patient?.first_name || ''}</h1>
             <p style={{ color: '#6B7280', fontSize: '.8125rem', marginBottom: '1.5rem' }}>Signed in as {session.patient?.email || session.patient?.nhi} · session expires {nzDateTime(session.expires_at)}</p>
 
+            {/* Your GP — Phase 3 PMS link. First card (most important —
+                this is the enrolment/continuity-of-care surface). Same
+                sessionStorage handoff rationale as medications below. */}
+            <section style={{ marginBottom: '2rem' }}>
+              <h2 style={{ color: NAVY, fontSize: '1rem', margin: 0, borderBottom: '2px solid #F1F5F9', paddingBottom: 8 }}>Your GP</h2>
+              <p style={{ fontSize: '.8125rem', color: '#374151', marginTop: '.75rem', lineHeight: 1.6 }}>
+                See who your nominated Tere GP is, your PHO enrolment, concession status, and next annual review.
+              </p>
+              <a
+                href="/patient/gp"
+                onClick={() => {
+                  try {
+                    sessionStorage.setItem('tere_patient_session', JSON.stringify({
+                      token: session.token,
+                      patient: session.patient,
+                      expires_at: session.expires_at,
+                    }))
+                  } catch {}
+                }}
+                style={{ ...btn, display: 'inline-block', textDecoration: 'none', marginTop: '.25rem' }}
+              >
+                👨‍⚕️ Your GP
+              </a>
+            </section>
+
             {/* My medications — Phase 2 PMS link. We hand off the session
                 token + patient identity via sessionStorage rather than the
                 URL, because the magic-link token is single-use at verify
@@ -242,6 +267,46 @@ export default function PatientPortal() {
                 style={{ ...btn, display: 'inline-block', textDecoration: 'none', marginTop: '.25rem' }}
               >
                 📋 View my medications
+              </a>
+            </section>
+
+            {/* My results — Phase 3 PMS link. Same sessionStorage handoff as
+                medications above; see /patient/results (MyResults.jsx) for
+                the x-patient-token read path against /api/lab-orders +
+                /api/radiology-reports. */}
+            <section style={{ marginBottom: '2rem' }}>
+              <h2 style={{ color: NAVY, fontSize: '1rem', margin: 0, borderBottom: '2px solid #F1F5F9', paddingBottom: 8 }}>My results</h2>
+              <p style={{ fontSize: '.8125rem', color: '#374151', marginTop: '.75rem', lineHeight: 1.6 }}>
+                See the lab and imaging results on file, including which have been reviewed by your Tere GP.
+              </p>
+              <a
+                href="/patient/results"
+                onClick={() => {
+                  try {
+                    sessionStorage.setItem('tere_patient_session', JSON.stringify({
+                      token: session.token,
+                      patient: session.patient,
+                      expires_at: session.expires_at,
+                    }))
+                  } catch {}
+                }}
+                style={{ ...btn, display: 'inline-block', textDecoration: 'none', marginTop: '.25rem' }}
+              >
+                🧪 View my results
+              </a>
+            </section>
+
+            {/* Book an appointment — Phase 3 PMS link. Anon surface, so no
+                session handoff is needed; /book sits behind the runtime
+                feature_flags.gp_scheduled_booking_enabled key and will
+                self-render a "not yet live" screen if the flag is off. */}
+            <section style={{ marginBottom: '2rem' }}>
+              <h2 style={{ color: NAVY, fontSize: '1rem', margin: 0, borderBottom: '2px solid #F1F5F9', paddingBottom: 8 }}>Book an appointment</h2>
+              <p style={{ fontSize: '.8125rem', color: '#374151', marginTop: '.75rem', lineHeight: 1.6 }}>
+                Reserve a scheduled GP consultation with a New Zealand-registered doctor by video. Pick a time that suits you across the next four weeks.
+              </p>
+              <a href="/book" style={{ ...btn, display: 'inline-block', textDecoration: 'none', marginTop: '.25rem' }}>
+                📅 Book an appointment
               </a>
             </section>
 
