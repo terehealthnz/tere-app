@@ -35,7 +35,7 @@ export default async function handler(req, res) {
       last_cert_date, next_review_date,
       pho_contract:pho_contracts(id, name, slug),
       nominated_provider:providers!patient_enrolments_nominated_provider_id_fkey(
-        id, first_name, last_name, credential, email, photo_url
+        id, first_name, last_name, credential, email
       )
     `)
     .eq('patient_id', patientId)

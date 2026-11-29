@@ -174,10 +174,10 @@ function EnrolledView({ enrolment }) {
 
       <div style={sectionCard}>
         <h2 style={sectionTitle}>Quick actions</h2>
-        <a href="/patient/book" style={quickAction}><span style={{ fontSize: '1.25rem' }} aria-hidden="true">📅</span><span>Book an appointment</span></a>
+        <a href="/book" style={quickAction}><span style={{ fontSize: '1.25rem' }} aria-hidden="true">📅</span><span>Book an appointment</span></a>
         <a href="/patient/medications" style={quickAction}><span style={{ fontSize: '1.25rem' }} aria-hidden="true">💊</span><span>Request repeat prescription</span></a>
         <a href="/patient/results" style={quickAction}><span style={{ fontSize: '1.25rem' }} aria-hidden="true">🧪</span><span>View my results</span></a>
-        <a href="/patient/async-message" style={{ ...quickAction, marginBottom: 0 }}><span style={{ fontSize: '1.25rem' }} aria-hidden="true">📧</span><span>Message your GP</span></a>
+        <a href="/async-message" style={{ ...quickAction, marginBottom: 0 }}><span style={{ fontSize: '1.25rem' }} aria-hidden="true">📧</span><span>Message your GP</span></a>
       </div>
     </>
   )
@@ -213,11 +213,11 @@ function NotEnrolledView() {
       </div>
 
       <div style={{ textAlign: 'center', margin: '1.5rem 0 .5rem' }}>
-        <a href="/patient/enrol" style={{ ...btnPrimary, display: 'inline-block', textDecoration: 'none', padding: '.875rem 2rem', fontSize: '1rem' }}>
-          Enrol with Tere Health
+        <a href="/book" style={{ ...btnPrimary, display: 'inline-block', textDecoration: 'none', padding: '.875rem 2rem', fontSize: '1rem' }}>
+          Book your first consult
         </a>
         <p style={{ color: '#6B7280', fontSize: '.8125rem', marginTop: '.75rem' }}>
-          Or <a href="/patient/book" style={{ color: TEAL, fontWeight: 700 }}>book a consult first</a> — many patients enrol at their first visit.
+          Most patients enrol at their first Tere visit — you can tell the doctor on the call. No separate enrolment step needed right now.
         </p>
       </div>
     </>

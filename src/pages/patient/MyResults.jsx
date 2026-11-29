@@ -9,8 +9,8 @@
 // pattern as MyMedications.jsx (shipped 2026-11-27).
 //
 // Reads (patient-scoped, server validates token→patient_id):
-//   GET /api/lab-orders?patientId=X           → { lab_orders: [...] }
-//   GET /api/radiology-reports?patientId=X    → { reports: [...] }
+//   GET /api/lab-orders?patient_id=X          → { orders: [...] }
+//   GET /api/radiology-reports?patient_id=X   → { reports: [...] }
 
 import React, { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
@@ -42,12 +42,11 @@ async function tokenGet(url, token) {
 }
 
 async function fetchLabs(patientId, token) {
-  const d = await tokenGet(`/api/lab-orders?patientId=${encodeURIComponent(patientId)}`, token)
-  // Server contract calls the field `lab_orders`; tolerate `orders` as a legacy alias.
-  return d ? (d.lab_orders || d.orders || []) : []
+  const d = await tokenGet(`/api/lab-orders?patient_id=${encodeURIComponent(patientId)}`, token)
+  return d ? (d.orders || d.lab_orders || []) : []
 }
 async function fetchImaging(patientId, token) {
-  const d = await tokenGet(`/api/radiology-reports?patientId=${encodeURIComponent(patientId)}`, token)
+  const d = await tokenGet(`/api/radiology-reports?patient_id=${encodeURIComponent(patientId)}`, token)
   return d ? (d.reports || []) : []
 }
 
@@ -208,24 +207,26 @@ function LabCard({ order, open, onToggle }) {
 
 function ImagingCard({ report, open, onToggle }) {
   const st = imagingStatus(report)
-  const title = [report.investigation, report.body_part].filter(Boolean).join(' · ') || 'Imaging report'
-  const subtitle = `${report.reported_at ? `Reported ${nzDate(report.reported_at)}` : `Received ${nzDate(report.received_at)}`}${report.sender_name ? ` · ${report.sender_name}` : ''}`
+  // Column names match radiology_reports schema (supabase/2026-07-25_imaging_records.sql):
+  // study_type, body_part, clinical_impression, sender_name, received_at.
+  const title = [report.study_type, report.body_part].filter(Boolean).join(' · ') || 'Imaging report'
+  const subtitle = `Received ${nzDate(report.received_at)}${report.sender_name ? ` · ${report.sender_name}` : ''}`
   const pdfUrl = report.linked_pdf_url || report.pdf_url
 
   return (
     <ExpandCard id={report.id} prefix="r" title={title} subtitle={subtitle}
       pill={<Pill tone={st.tone}>{st.label}</Pill>}
-      preview={report.impression ? truncate(report.impression) : null}
+      preview={report.clinical_impression ? truncate(report.clinical_impression) : null}
       open={open} onToggle={onToggle}>
       {report.reviewed_at && (
         <div style={S.banner('#166534', '#F0FDF4', '#86EFAC')}>
           ✓ Reviewed by your Tere GP on {nzDate(report.reviewed_at)}
         </div>
       )}
-      {report.impression ? (
+      {report.clinical_impression ? (
         <div style={{ marginTop: '.75rem' }}>
           <div style={S.lbl}>Impression</div>
-          <div style={{ color: '#111827', fontSize: '.875rem', lineHeight: 1.55, whiteSpace: 'pre-wrap' }}>{report.impression}</div>
+          <div style={{ color: '#111827', fontSize: '.875rem', lineHeight: 1.55, whiteSpace: 'pre-wrap' }}>{report.clinical_impression}</div>
         </div>
       ) : (
         <div style={{ marginTop: '.75rem', color: '#6B7280', fontSize: '.8125rem' }}>

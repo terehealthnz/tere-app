@@ -38,7 +38,7 @@ export default async function handler(req, res) {
     }
     const { data, error } = await supabase
       .from('radiology_reports')
-      .select('id, received_at, investigation, body_part, impression, status, reviewed_at, sender_name')
+      .select('id, received_at, study_type, body_part, clinical_impression, status, reviewed_at, sender_name')
       .eq('patient_id', patient_id)
       .eq('is_practice', false)
       .in('status', ['matched', 'reviewed'])  // patients see matched/reviewed only, not unmatched/archived

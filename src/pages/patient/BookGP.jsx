@@ -694,12 +694,11 @@ export default function BookGP() {
         <div style={{ background: '#F0FDF4', border: '1px solid #86EFAC', borderRadius: 10, padding: '.875rem 1rem', marginBottom: '1rem', textAlign: 'center' }}>
           <div style={{ fontSize: '.6875rem', color: '#166534', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.05em' }}>Booking code</div>
           <div style={{ fontSize: '1.5rem', fontWeight: 800, color: NAVY, letterSpacing: '.15em', marginTop: 4, fontFamily: 'monospace' }}>{booking.booking_code}</div>
-          <div style={{ fontSize: '.75rem', color: '#374151', marginTop: '.25rem' }}>Save this to look up your booking later. We've also emailed it to {email}.</div>
+          <div style={{ fontSize: '.75rem', color: '#374151', marginTop: '.25rem' }}>Write this code down now — save it to look up your booking later.</div>
           {/*
             TODO(#phase4-booking-email): /api/gp-book doesn't currently send
-            a confirmation email. The line above is aspirational; once email
-            is wired we can keep the copy as-is. Patient can at least save
-            the .ics file below in the meantime.
+            a confirmation email. Keep copy honest until that ships — patient
+            can save the .ics file below in the meantime.
           */}
         </div>
 
