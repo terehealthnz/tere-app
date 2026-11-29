@@ -242,6 +242,21 @@ export default function NotesCompletion() {
           }
         } catch {}
 
+        // Repeat Rx: patient-initiated refill, no transcript, no AI scribe
+        // pass. Pre-stub Section 1 from the first requested medication and
+        // let the provider edit if needed. Skip runGenerate — there is
+        // nothing to synthesise and the /api/generate-notes call would
+        // produce a hallucinated history.
+        if (data.consultation_type === 'repeat_rx') {
+          const list = Array.isArray(data.requested_medications) ? data.requested_medications : []
+          const first = list[0] || {}
+          const medName = first.drug || first.drug_name || first.medication || 'medication'
+          setS1(`Repeat Rx reviewed. ${medName} continued as prescribed. No red flags.`)
+          setSources(s => ({ ...s, presentingHistory: 'triage' }))
+          setLoading(false)
+          return
+        }
+
         // Generate fresh
         setLoading(false)
         await runGenerate(data, transcriptRef.current, actionsRef.current)

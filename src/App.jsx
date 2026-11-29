@@ -112,6 +112,7 @@ const ConsultationSummary = lazy(() => import('./pages/patient/ConsultationSumma
 const RepeatPrescription  = lazy(() => import('./pages/patient/RepeatPrescription'))
 const ForwardRecords      = lazy(() => import('./pages/patient/ForwardRecords'))
 const PatientPortal        = lazy(() => import('./pages/patient/PatientPortal'))
+const MyMedications        = lazy(() => import('./pages/patient/MyMedications'))
 const WorkLanding          = lazy(() => import('./pages/patient/WorkLanding'))
 const WorkIntake           = lazy(() => import('./pages/patient/WorkIntake'))
 const ArcEntry             = lazy(() => import('./pages/patient/ArcEntry'))
@@ -344,6 +345,7 @@ export default function App() {
         <Route path="/book"                   element={<BookGP />} />
         <Route path="/accessibility"          element={<Accessibility />} />
         <Route path="/patient/portal"         element={<PatientPortal />} />
+        <Route path="/patient/medications"    element={<MyMedications />} />
         <Route path="/provider"               element={<ProviderApp />} />
         <Route path="/provider/consult/:id"   element={<ProviderConsult />} />
         <Route path="/clinician/patient/:id"  element={<ClinicianPatient />} />

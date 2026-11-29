@@ -526,6 +526,14 @@ export default function ClinicianPatient() {
   const [showCompletionBox, setShowCompletionBox] = useState(false)
   const [searchParams] = useSearchParams()
   const taskIdFromUrl = searchParams.get('task')
+  // Repeat Rx fast path (Phase 2 GP build): queue card for consultation_type
+  // 'repeat_rx' deep-links here with ?action=repeat_rx. We auto-open the
+  // PrescribeModal with the patient's requested_medications prefilled and
+  // render a context banner at the top of the chart so the provider knows
+  // this is a refill-review flow, not a standard consult.
+  const actionFromUrl = searchParams.get('action')
+  const isRepeatRxFlow = actionFromUrl === 'repeat_rx'
+  const [repeatRxModalOpen, setRepeatRxModalOpen] = useState(false)
   // Break-glass gate (task #414). When getConsultation throws with
   // requires_break_glass=true, we store the enriched context here and mount
   // ConsultBreakGlassPrompt. On grant we re-invoke the loader.
@@ -685,6 +693,19 @@ export default function ClinicianPatient() {
     }
     if (id) { setLoading(true); load() }
   }, [id, loadAttempt])
+
+  // Repeat Rx auto-open: once the consult has loaded, if the URL carries
+  // ?action=repeat_rx (fired from ProviderApp's queue card), open the
+  // PrescribeModal with consult.requested_medications prefilled. One-shot —
+  // if the provider closes the modal we don't re-open it.
+  const repeatRxArmedRef = useRef(false)
+  useEffect(() => {
+    if (!isRepeatRxFlow || !consult) return
+    if (repeatRxArmedRef.current) return
+    if (consult.consultation_type !== 'repeat_rx') return
+    repeatRxArmedRef.current = true
+    setRepeatRxModalOpen(true)
+  }, [isRepeatRxFlow, consult])
 
   // Provider task context: if URL has ?task=xxx, fetch the task + auto-claim if
   // still pending. Shows the task banner at the top of the chart until the
@@ -1140,7 +1161,56 @@ export default function ClinicianPatient() {
         }}
       />
 
+      {/* Repeat Rx fast path — auto-opened when the chart is reached via
+          ?action=repeat_rx. Prefills form from consult.requested_medications
+          (JSONB array). onDone fires per script sent; once the provider
+          closes the modal we leave them on the chart to Finalise (SOAP is
+          pre-stubbed over in NotesCompletion). */}
+      <PrescribeModal
+        open={repeatRxModalOpen && !nhiCheck?.deceased}
+        onClose={() => setRepeatRxModalOpen(false)}
+        consult={consult}
+        prefillFromRequestedMedications={consult?.requested_medications || null}
+        onDone={async () => {
+          try {
+            const [freshRx, freshConsult] = await Promise.all([
+              getPatientPrescriptions(consult?.patient_id).catch(() => []),
+              getConsultation(id),
+            ])
+            setPastRx(freshRx || [])
+            if (freshConsult) setConsult(freshConsult)
+          } catch {}
+        }}
+      />
+
       <div style={{ padding: '1.25rem 1rem calc(11rem + env(safe-area-inset-bottom))', maxWidth: 640, margin: '0 auto' }}>
+
+        {/* Repeat Rx context banner — explains the flow and gives the
+            provider a hook to re-open PrescribeModal if they closed it. */}
+        {isRepeatRxFlow && consult?.consultation_type === 'repeat_rx' && (
+          <div style={{
+            background:'#FFFBEB', border:'1px solid #FBBF24', borderRadius:12,
+            padding:'.75rem 1rem', marginBottom:'.875rem',
+            display:'flex', alignItems:'center', gap:10, flexWrap:'wrap',
+            color:'#78350F', fontSize:'.875rem', lineHeight:1.5,
+          }}>
+            <span style={{ fontSize:'1.125rem' }}>🔁</span>
+            <div style={{ flex:1, minWidth:0 }}>
+              <strong>Repeat Rx request from patient</strong> — review and prescribe, then Finalise.
+            </div>
+            <button
+              type="button"
+              onClick={() => setRepeatRxModalOpen(true)}
+              style={{
+                background:'#D97706', color:'white', border:'none', borderRadius:8,
+                padding:'6px 12px', fontSize:'.75rem', fontWeight:700,
+                cursor:'pointer', fontFamily:FF, whiteSpace:'nowrap',
+              }}
+            >
+              Open prescribe
+            </button>
+          </div>
+        )}
 
         {/* Name + type */}
         <div style={{ background: 'white', borderRadius: 16, border: '1px solid #E2E8F0', padding: '1.25rem', marginBottom: '.875rem' }}>

@@ -241,9 +241,23 @@ function InstallBanner({ onDismiss }) {
 }
 
 const TYPE_BADGE = {
-  video:   { icon:'📹', bg: TEAL, color:'white', label:'Video' },
-  phone:   { icon:'📞', bg: NAVY, color:'white', label:'Phone' },
-  message: { icon:'✉️', bg: '#6B7280', color:'white', label:'Message' },
+  video:     { icon:'📹', bg: TEAL,      color:'white', label:'Video' },
+  phone:     { icon:'📞', bg: NAVY,      color:'white', label:'Phone' },
+  message:   { icon:'✉️', bg: '#6B7280', color:'white', label:'Message' },
+  // repeat_rx: patient-initiated refill request. No video pre-check, no call —
+  // provider reviews requested medications, prescribes, finalises in <30s.
+  // Orange differentiator so the card jumps out in a mixed queue.
+  repeat_rx: { icon:'💊', bg: '#D97706', color:'white', label:'Repeat Rx' },
+}
+
+// Pull the drug names from a consultation's requested_medications JSONB blob.
+// Used in queue cards for the "Requested: ..." line and in the PrescribeModal
+// chip picker when the patient asked for more than one refill.
+function repeatRxDrugNames(c) {
+  const list = Array.isArray(c?.requested_medications) ? c.requested_medications : []
+  return list
+    .map(m => m?.drug || m?.drug_name || m?.medication || '')
+    .filter(Boolean)
 }
 
 // ── Today's appointments strip ────────────────────────────────────────────────
@@ -558,6 +572,15 @@ function QueueTab({ consultations, loading, starting, onStart, onDismiss, naviga
           const sta = queueStatus(c, now)
           const tb  = TYPE_BADGE[c.consultation_type || 'video'] || TYPE_BADGE.video
           const isCalling = starting === c.id
+          // Repeat Rx: patient-initiated refill. Smaller surface — no vitals
+          // gate, no video pre-check, just "Review & Prescribe". We append
+          // ?action=repeat_rx so the chart auto-opens PrescribeModal with the
+          // requested meds prefilled.
+          const isRepeatRx = c.consultation_type === 'repeat_rx'
+          const patientHref = isRepeatRx
+            ? `/clinician/patient/${c.id}?action=repeat_rx`
+            : `/clinician/patient/${c.id}`
+          const requestedDrugs = isRepeatRx ? repeatRxDrugNames(c) : []
           const complaint = (c.chief_complaint || '').length > 60
             ? c.chief_complaint.slice(0, 60) + '…'
             : c.chief_complaint
@@ -565,11 +588,13 @@ function QueueTab({ consultations, loading, starting, onStart, onDismiss, naviga
           return (
             <div
               key={c.id}
-              onClick={() => { if (!isBlocked) navigate(`/clinician/patient/${c.id}`) }}
+              onClick={() => { if (!isBlocked) navigate(patientHref) }}
               title={isScanning ? 'Patient completing vitals scan' : isLocked ? 'Being reviewed by another provider' : undefined}
               style={{
-                border:'1px solid #E2E8F0', borderRadius:12, background:isLocked ? '#F3F4F6' : 'white',
-                padding:'.75rem', cursor: isBlocked ? 'not-allowed' : 'pointer',
+                border: isRepeatRx ? '1px solid #FBBF24' : '1px solid #E2E8F0',
+                borderRadius:12, background:isLocked ? '#F3F4F6' : 'white',
+                padding: isRepeatRx ? '.625rem .75rem' : '.75rem',
+                cursor: isBlocked ? 'not-allowed' : 'pointer',
                 opacity: isBlocked ? 0.6 : 1, display:'flex', gap:'.75rem', alignItems:'flex-start',
               }}
             >
@@ -585,7 +610,12 @@ function QueueTab({ consultations, loading, starting, onStart, onDismiss, naviga
                     {isCalling ? 'Calling…' : sta.label}
                   </span>
                 </div>
-                {c.chief_complaint && (
+                {isRepeatRx && requestedDrugs.length > 0 && (
+                  <div style={{ fontSize:'.8125rem', color:'#92400E', marginTop:2, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>
+                    <span style={{ fontWeight:600 }}>Requested:</span> {requestedDrugs.join(', ')}
+                  </div>
+                )}
+                {!isRepeatRx && c.chief_complaint && (
                   <div style={{ fontSize:'.8125rem', color:'#374151', fontStyle:'italic', marginTop:2, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>
                     {complaint}
                   </div>
@@ -594,7 +624,7 @@ function QueueTab({ consultations, loading, starting, onStart, onDismiss, naviga
                   <span style={{ background:buf.bg, color:buf.color, fontSize:'.625rem', fontWeight:700, padding:'2px 6px', borderRadius:99, whiteSpace:'nowrap' }}>
                     {buf.label}
                   </span>
-                  <PresencePill consult={c} />
+                  {!isRepeatRx && <PresencePill consult={c} />}
                   {c.acc_eligible === 'yes' && (
                     <span style={{ background:'#D4EEF0', color:TEAL, fontSize:'.5625rem', fontWeight:700, padding:'2px 6px', borderRadius:99 }}>ACC</span>
                   )}
@@ -607,10 +637,17 @@ function QueueTab({ consultations, loading, starting, onStart, onDismiss, naviga
                 </div>
                 {!isScanning && !isLocked && (
                   <div style={{ display:'flex', gap:6, marginTop:8 }}>
-                    <button onClick={e => { e.stopPropagation(); navigate(`/clinician/patient/${c.id}`) }}
-                      style={{ flex:1, background:'white', border:'1.5px solid #E2E8F0', borderRadius:8, padding:'6px 10px', fontSize:'.75rem', fontWeight:600, color:'#374151', cursor:'pointer' }}>
-                      👁 View
-                    </button>
+                    {isRepeatRx ? (
+                      <button onClick={e => { e.stopPropagation(); navigate(patientHref) }}
+                        style={{ flex:1, background:'#FFFBEB', border:'1.5px solid #FBBF24', borderRadius:8, padding:'6px 10px', fontSize:'.75rem', fontWeight:700, color:'#92400E', cursor:'pointer' }}>
+                        💊 Review &amp; Prescribe
+                      </button>
+                    ) : (
+                      <button onClick={e => { e.stopPropagation(); navigate(patientHref) }}
+                        style={{ flex:1, background:'white', border:'1.5px solid #E2E8F0', borderRadius:8, padding:'6px 10px', fontSize:'.75rem', fontWeight:600, color:'#374151', cursor:'pointer' }}>
+                        👁 View
+                      </button>
+                    )}
                     <button onClick={e => { e.stopPropagation(); setDismissTarget(c) }}
                       style={{ background:'white', border:'1.5px solid #FCA5A5', borderRadius:8, padding:'6px 10px', fontSize:'.75rem', fontWeight:600, color:'#B91C1C', cursor:'pointer' }}>
                       Dismiss
@@ -676,6 +713,14 @@ function QueueTab({ consultations, loading, starting, onStart, onDismiss, naviga
             const tb  = TYPE_BADGE[c.consultation_type || 'video'] || TYPE_BADGE.video
             const isLast = i === queue.length - 1
             const isCalling = starting === c.id
+            // Repeat Rx row — same anchor behaviour as the mobile card: deep
+            // link to the chart with ?action=repeat_rx so PrescribeModal
+            // auto-opens with the patient's requested medications prefilled.
+            const isRepeatRx  = c.consultation_type === 'repeat_rx'
+            const patientHref = isRepeatRx
+              ? `/clinician/patient/${c.id}?action=repeat_rx`
+              : `/clinician/patient/${c.id}`
+            const requestedDrugs = isRepeatRx ? repeatRxDrugNames(c) : []
             const complaint = (c.chief_complaint || '').length > 20
               ? c.chief_complaint.slice(0, 20) + '…'
               : c.chief_complaint
@@ -683,7 +728,7 @@ function QueueTab({ consultations, loading, starting, onStart, onDismiss, naviga
             return (
               <div
                 key={c.id}
-                onClick={() => { if (!isBlocked) navigate(`/clinician/patient/${c.id}`) }}
+                onClick={() => { if (!isBlocked) navigate(patientHref) }}
                 title={isScanning ? 'Patient completing vitals scan' : isLocked ? 'Being reviewed by another provider' : undefined}
                 style={{
                   display:'grid', gridTemplateColumns:COLS,
@@ -731,11 +776,17 @@ function QueueTab({ consultations, loading, starting, onStart, onDismiss, naviga
                   </div>
                 </div>
 
-                {/* Complaint */}
+                {/* Complaint — or requested drugs for repeat_rx */}
                 <div style={TD}>
-                  <div style={{ fontSize:'.875rem', color:'#374151', fontStyle:'italic', overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }} title={c.chief_complaint}>
-                    {complaint}
-                  </div>
+                  {isRepeatRx ? (
+                    <div style={{ fontSize:'.8125rem', color:'#92400E', overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }} title={requestedDrugs.join(', ')}>
+                      <span style={{ fontWeight:600 }}>Requested:</span> {requestedDrugs.join(', ') || '—'}
+                    </div>
+                  ) : (
+                    <div style={{ fontSize:'.875rem', color:'#374151', fontStyle:'italic', overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }} title={c.chief_complaint}>
+                      {complaint}
+                    </div>
+                  )}
                   {c.patient_allergies && !['none','no','nkda','nil','no known allergies','no allergies','n/a'].includes(c.patient_allergies.toLowerCase().trim()) && (
                     <div style={{ fontSize:'.625rem', color:'#DC2626', fontWeight:700, marginTop:2 }}>⚠ Allergy</div>
                   )}
@@ -750,9 +801,16 @@ function QueueTab({ consultations, loading, starting, onStart, onDismiss, naviga
 
                 {/* Actions */}
                 <div style={{ ...TD, display:'flex', gap:4, justifyContent:'flex-end', paddingRight:'.875rem' }}>
-                  {!isBlocked && (
+                  {!isBlocked && isRepeatRx && (
                     <button
-                      onClick={e => { e.stopPropagation(); navigate(`/clinician/patient/${c.id}`) }}
+                      onClick={e => { e.stopPropagation(); navigate(patientHref) }}
+                      title="Review & Prescribe"
+                      style={{ background:'#FFFBEB', border:'1.5px solid #FBBF24', borderRadius:8, padding:'0 10px', height:32, fontSize:'.6875rem', fontWeight:700, color:'#92400E', cursor:'pointer', whiteSpace:'nowrap', fontFamily:FF }}
+                    >💊 Review</button>
+                  )}
+                  {!isBlocked && !isRepeatRx && (
+                    <button
+                      onClick={e => { e.stopPropagation(); navigate(patientHref) }}
                       title="View patient"
                       style={{ background:'none', border:'1.5px solid #E2E8F0', borderRadius:8, width:32, height:32, display:'flex', alignItems:'center', justifyContent:'center', cursor:'pointer', fontSize:'1rem', color:'#6B7280' }}
                     >👁</button>

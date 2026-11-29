@@ -225,7 +225,7 @@ function impliedQuantity(rx) {
   return dpd * durDays * doseQty
 }
 
-export function PrescribeModal({ open, onClose, consult, onDone, prefill, represcribeTaskId = null }) {
+export function PrescribeModal({ open, onClose, consult, onDone, prefill, represcribeTaskId = null, prefillFromRequestedMedications = null }) {
   // Lazy NZF load — two-stage to keep first-paint cheap.
   //   Stage 1 (on mount): names bundle (216 KB) → populates the datalist
   //     so the provider can start typing immediately.
@@ -315,6 +315,60 @@ export function PrescribeModal({ open, onClose, consult, onDone, prefill, repres
       }))
     }
   }, [open, prefill])
+
+  // Repeat Rx prefill: patient-initiated refill request. consultations
+  // .requested_medications is a JSONB array of {patient_medication_id, drug,
+  // dose, directions, quantity, repeats, pharmacy_id}. On modal open we
+  // prefill the form with the FIRST entry. Provider can switch via the chip
+  // picker when the patient asked for >1 refill. Pharmacy_id is looked up
+  // via /api/pharmacy-contacts (same path pickPharmacy uses).
+  const requestedList = Array.isArray(prefillFromRequestedMedications)
+    ? prefillFromRequestedMedications.filter(x => x && (x.drug || x.drug_name || x.medication))
+    : []
+  const [selectedRequestedIdx, setSelectedRequestedIdx] = useState(0)
+  function applyRequestedMedication(entry) {
+    if (!entry) return
+    setRx({
+      medication: entry.drug || entry.drug_name || entry.medication || '',
+      strength:   entry.strength || '',
+      form:       entry.form || '',
+      dose:       entry.dose || '',
+      frequency:  entry.frequency || '',
+      duration:   entry.duration || '',
+      notes:      entry.directions || entry.notes || '',
+      qty:        entry.quantity || entry.qty || '',
+      repeats:    entry.repeats || 0,
+    })
+    const pid = entry.pharmacy_id
+    if (pid) {
+      ;(async () => {
+        try {
+          const r = await apiFetch(`/api/pharmacy-contacts?id=${encodeURIComponent(pid)}`)
+          const j = await r.json().catch(() => ({}))
+          const data = j.contact
+          setPharmacy(p => ({
+            ...p,
+            medsafeId: pid,
+            name:  p.name || data?.premises_name || '',
+            email: data?.dispensary_email || p.email || '',
+            phone: data?.phone || p.phone || '',
+            hpiId: data?.hpi_id || p.hpiId || '',
+          }))
+        } catch {
+          setPharmacy(p => ({ ...p, medsafeId: pid }))
+        }
+      })()
+    }
+  }
+  useEffect(() => {
+    if (!open || requestedList.length === 0) return
+    setSelectedRequestedIdx(0)
+    applyRequestedMedication(requestedList[0])
+  // Trigger only on open + presence of a prefill payload — the array
+  // reference changes every render upstream so we intentionally don't list
+  // `requestedList` itself as a dep.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, requestedList.length])
   const [pharmacy, setPharmacy] = useState({ name:'', hpiId:'', email:'', phone:'', address:'', medsafeId:'' })
   // Medsafe register picker state — lets the provider swap from the patient's
   // triage selection to another Medsafe pharmacy. Filtered to emailable ones
@@ -792,6 +846,41 @@ export function PrescribeModal({ open, onClose, consult, onDone, prefill, repres
         <strong>Prescribing reminder:</strong> Controlled drugs (opioids, benzodiazepines, stimulants) and GLP-1 weight loss injections cannot be prescribed via telehealth under NZ law.
         {consult?.controlled_medication_mentioned && <span style={{display:'block',marginTop:3,fontWeight:700}}>⚠ Patient mentioned a controlled medication during triage.</span>}
       </div>
+      {requestedList.length > 0 && (
+        <div style={{ background:'#FFFBEB', border:'1px solid #FBBF24', borderRadius:8, padding:'.625rem .875rem', marginBottom:'1rem', fontSize:'.8125rem', color:'#78350F', lineHeight:1.5 }}>
+          <div style={{ fontWeight:700, marginBottom: requestedList.length > 1 ? 6 : 0 }}>
+            🔁 Prefilled from patient repeat request
+          </div>
+          {requestedList.length > 1 && (
+            <>
+              <div style={{ fontSize:'.75rem', marginBottom:4 }}>Select which to prescribe now:</div>
+              <div style={{ display:'flex', flexWrap:'wrap', gap:6 }}>
+                {requestedList.map((entry, idx) => {
+                  const name = entry.drug || entry.drug_name || entry.medication || `Item ${idx + 1}`
+                  const active = idx === selectedRequestedIdx
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => { setSelectedRequestedIdx(idx); applyRequestedMedication(entry) }}
+                      style={{
+                        background: active ? '#D97706' : 'white',
+                        color: active ? 'white' : '#92400E',
+                        border: `1.5px solid ${active ? '#D97706' : '#FBBF24'}`,
+                        borderRadius: 99, padding: '3px 10px',
+                        fontSize: '.75rem', fontWeight: 700, cursor: 'pointer',
+                        fontFamily: 'Plus Jakarta Sans, sans-serif',
+                      }}
+                    >
+                      {name}
+                    </button>
+                  )
+                })}
+              </div>
+            </>
+          )}
+        </div>
+      )}
       {/* Clinic-wide curated templates (task #229). Distinct from the
           per-provider ⭐ favourites picker below. Provider clicks
           "Templates" → search-filterable list → picking one populates

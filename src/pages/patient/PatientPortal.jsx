@@ -217,6 +217,34 @@ export default function PatientPortal() {
             <h1 style={{ color: NAVY, fontSize: '1.375rem', margin: 0 }}>Kia ora {session.patient?.first_name || ''}</h1>
             <p style={{ color: '#6B7280', fontSize: '.8125rem', marginBottom: '1.5rem' }}>Signed in as {session.patient?.email || session.patient?.nhi} · session expires {nzDateTime(session.expires_at)}</p>
 
+            {/* My medications — Phase 2 PMS link. We hand off the session
+                token + patient identity via sessionStorage rather than the
+                URL, because the magic-link token is single-use at verify
+                time (see api/_patient-portal.js:157 — subsequent verify
+                calls on a burned token return "already been used"). The
+                sessionStorage key is read on /patient/medications mount. */}
+            <section style={{ marginBottom: '2rem' }}>
+              <h2 style={{ color: NAVY, fontSize: '1rem', margin: 0, borderBottom: '2px solid #F1F5F9', paddingBottom: 8 }}>My medications</h2>
+              <p style={{ fontSize: '.8125rem', color: '#374151', marginTop: '.75rem', lineHeight: 1.6 }}>
+                See your current prescriptions and request a repeat in one click. Reviewed by your Tere clinician within 2 hours (8am–8pm).
+              </p>
+              <a
+                href="/patient/medications"
+                onClick={() => {
+                  try {
+                    sessionStorage.setItem('tere_patient_session', JSON.stringify({
+                      token: session.token,
+                      patient: session.patient,
+                      expires_at: session.expires_at,
+                    }))
+                  } catch {}
+                }}
+                style={{ ...btn, display: 'inline-block', textDecoration: 'none', marginTop: '.25rem' }}
+              >
+                📋 View my medications
+              </a>
+            </section>
+
             {/* Access log */}
             <section style={{ marginBottom: '2rem' }}>
               <h2 style={{ color: NAVY, fontSize: '1rem', margin: 0, borderBottom: '2px solid #F1F5F9', paddingBottom: 8 }}>Who has accessed your record</h2>

@@ -105,6 +105,7 @@ const AUTH_REQUIRED_ROUTES = new Set([
   'admin-gp-config',
   'admin-enrolment',
   // NOT here:
+  //   patient-repeat-rx — anon POST with NHI+DOB match; guarded inside
   //   patients         — action=create/lookup are anon triage; guarded inside
   //   spo2-calibrations — GET is public, POST guards inside (VitalsValidate)
   //   push-subscribe   — anon patient/provider subscription; upsert-only
@@ -474,6 +475,7 @@ const ROUTES = {
   'gp-booking-lookup':         () => import('./_gp-booking-lookup.js'),
   'admin-gp-config':           () => import('./_admin-gp-config.js'),
   'admin-enrolment':           () => import('./_admin-enrolment.js'),
+  'patient-repeat-rx':         () => import('./_patient-repeat-rx.js'),
   'promo-codes':               () => import('./_promo-codes.js'),
 }
 
