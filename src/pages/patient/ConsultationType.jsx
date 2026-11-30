@@ -51,9 +51,14 @@ export default function ConsultationType() {
     sessionStorage.setItem('paymentAmount', String(price))
     const updates = { consultation_type: only }
     if (employerPaid) updates.employer_id = sessionStorage.getItem('employer_id') || null
+    // Fire-and-forget the server patch — the server is also the source of
+    // truth for consultation_type via the paymentAmount sanity check on
+    // the next step, so a 1-2s delay here is harmless. Navigating in the
+    // same tick cuts perceived latency from ~10s (cold-start + PATCH) to
+    // the chunk-download time alone.
     patientUpdateConsultation(consultationId, updates)
       .catch(err => console.error('consult type auto-set failed:', err))
-      .finally(() => navigate(employerPaid ? '/waiting' : '/payment', { replace: true }))
+    navigate(employerPaid ? '/waiting' : '/payment', { replace: true })
   // Run once on mount — this page's job is now just to route through.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
