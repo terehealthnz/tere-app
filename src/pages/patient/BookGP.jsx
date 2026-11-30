@@ -444,9 +444,14 @@ export default function BookGP() {
     <Shell>
       <div style={{ background: 'white', borderRadius: 14, padding: '2rem', boxShadow: '0 4px 14px rgba(13,43,69,.08)', textAlign: 'center' }}>
         <div style={{ fontSize: '1.125rem', fontWeight: 700, color: NAVY, marginBottom: '.75rem' }}>Scheduled GP bookings are not yet live.</div>
-        <div style={{ color: '#6B7280', lineHeight: 1.6, fontSize: '.9375rem' }}>
-          If you need care right now, visit <a href="/" style={{ color: TEAL, fontWeight: 600 }}>terehealth.co.nz</a> to see a doctor straight away.
+        <div style={{ color: '#6B7280', lineHeight: 1.6, fontSize: '.9375rem', marginBottom: '1.5rem' }}>
+          If you need care right now, start a consultation and a Tere doctor will call you back.
         </div>
+        <a href="/start" style={{
+          display: 'inline-block', background: TEAL, color: 'white',
+          padding: '.75rem 1.75rem', borderRadius: 999, fontSize: '1rem', fontWeight: 700,
+          textDecoration: 'none', fontFamily: FF,
+        }}>Start a consultation</a>
       </div>
     </Shell>
   )
