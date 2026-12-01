@@ -2549,6 +2549,7 @@ export default function ClinicianPatient() {
               setActiveCall({ channel, startedAt: Date.now() })
             }}
             onComplete={() => {
+              console.log('[complete-debug] static bar onComplete fired', { id, hasActiveCall: !!activeCall, consultStatus: consult?.status })
               // Static-bar Complete Encounter: open the notes popup here on
               // the patient page instead of navigating to /provider/notes/:id.
               // If a call is still active, tear it down first — otherwise the
