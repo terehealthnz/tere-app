@@ -96,6 +96,9 @@ const AUTH_REQUIRED_ROUTES = new Set([
   'provider-notifications',
   // Internal Tere Chat (provider/admin team channel, 2026-08-05)
   'team-messages',
+  // Outbound HL7 to GP PMS via Medical-Objects (REF^I12 with PDF OBX).
+  // List + queue + destinations + admin mutations are all admin-gated inline.
+  'mo-outbound',
   // Admin moderation of post-consult thumbs-up testimonials. Public read
   // side (/api/public-testimonials) stays anon. /api/feedback (patient
   // submit from the thank-you email) is also anon, token-gated inline.
@@ -346,6 +349,7 @@ const ROUTES = {
   'ltc-care-plans':            () => import('./_ltc-care-plans.js'),
   'provider-mfa':              () => import('./_provider-mfa.js'),
   'team-messages':             () => import('./_team-messages.js'),
+  'mo-outbound':               () => import('./_mo-outbound.js'),
   'join-room':                 () => import('./_join-room.js'),
   'notify-waitlist':           () => import('./_notify-waitlist.js'),
   'send-waitlist-email':       () => import('./_send-waitlist-email.js'),
