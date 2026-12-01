@@ -508,6 +508,205 @@ function SendContractModal({ provider, onClose, onSent }) {
 // the parent surfaces via a green banner. Auto-generates 6-digit PIN if empty.
 const COLOR_SWATCHES = ['#0B6E76','#7C3AED','#DC2626','#059669','#D97706','#0EA5E9','#EC4899','#0D2B45']
 
+// AdminShiftRatesEditor — inline list+edit for a provider's shift-rate
+// windows (provider_shift_rates table, 2026-12-01 migration). Each window
+// is a label + days-of-week + start/end NZT + rate + optional employer_type
+// filter. Payroll picks the first matching window per consult, falling
+// back to providers.base_rate when nothing matches.
+function AdminShiftRatesEditor({ providerId }) {
+  const [rows, setRows]       = React.useState([])
+  const [loading, setLoading] = React.useState(true)
+  const [error, setError]     = React.useState('')
+  const [editing, setEditing] = React.useState({})     // id -> draft row
+  const [adding, setAdding]   = React.useState(null)   // draft for new row
+
+  const load = React.useCallback(async () => {
+    setLoading(true); setError('')
+    try {
+      const { apiFetch } = await import('../../lib/api')
+      const res = await apiFetch(`/api/provider-shift-rates?provider_id=${providerId}`)
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Failed to load')
+      setRows(data.rows || [])
+    } catch (e) { setError(e.message) }
+    finally     { setLoading(false) }
+  }, [providerId])
+  React.useEffect(() => { load() }, [load])
+
+  function emptyDraft() {
+    return {
+      label: '', days_of_week: [0,1,2,3,4,5,6],
+      start_time_nzt: '20:00', end_time_nzt: '08:00',
+      rate_nzd: '', employer_type: '',
+      priority: 100, active: true, notes: '',
+    }
+  }
+
+  async function save(draft, existingId) {
+    setError('')
+    const body = { ...draft }
+    if (body.employer_type === '') body.employer_type = null
+    body.rate_nzd = Number(body.rate_nzd)
+    if (!body.label || !body.rate_nzd || !body.days_of_week?.length) {
+      setError('Label, rate, and at least one day are required'); return
+    }
+    try {
+      const { apiFetch } = await import('../../lib/api')
+      const res = await apiFetch('/api/provider-shift-rates', {
+        method: existingId ? 'PATCH' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(existingId ? { id: existingId, ...body } : { provider_id: providerId, ...body }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Save failed')
+      if (existingId) setEditing(e => { const n = { ...e }; delete n[existingId]; return n })
+      else            setAdding(null)
+      await load()
+    } catch (e) { setError(e.message) }
+  }
+
+  async function del(id) {
+    if (!window.confirm('Delete this shift rate?')) return
+    setError('')
+    try {
+      const { apiFetch } = await import('../../lib/api')
+      const res = await apiFetch('/api/provider-shift-rates', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Delete failed')
+      await load()
+    } catch (e) { setError(e.message) }
+  }
+
+  const DOW_LABELS = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
+  function formatDays(arr) {
+    const s = new Set(arr || [])
+    if (s.size === 7) return 'Every day'
+    if (s.size === 5 && [1,2,3,4,5].every(d => s.has(d))) return 'Mon-Fri'
+    if (s.size === 2 && s.has(0) && s.has(6)) return 'Weekends'
+    return (arr || []).map(d => DOW_LABELS[d]).join(', ')
+  }
+  function formatTime(t) { return (t || '').slice(0, 5) }
+  function formatEmployer(t) { return t ? t.replace('_', ' ') + ' only' : 'any employer' }
+
+  function RowView({ row }) {
+    return (
+      <div style={{ display:'grid', gridTemplateColumns:'1fr auto', gap:12, padding:'10px 12px', border:'1px solid #E2E8F0', borderRadius:8, background: row.active ? 'white' : '#F9FAFB', marginBottom:8 }}>
+        <div>
+          <div style={{ fontWeight:700, color:'#0D2B45', fontSize:'.9rem' }}>
+            {row.label} {!row.active && <span style={{ color:'#9CA3AF', fontSize:'.7rem', marginLeft:6 }}>(inactive)</span>}
+          </div>
+          <div style={{ fontSize:'.8rem', color:'#374151', marginTop:2 }}>
+            {formatDays(row.days_of_week)} · {formatTime(row.start_time_nzt)}-{formatTime(row.end_time_nzt)} NZT · ${Number(row.rate_nzd).toFixed(2)}/consult · {formatEmployer(row.employer_type)}
+          </div>
+          {row.notes && (<div style={{ fontSize:'.7rem', color:'#6B7280', marginTop:2, fontStyle:'italic' }}>{row.notes}</div>)}
+        </div>
+        <div style={{ display:'flex', gap:6, alignItems:'flex-start' }}>
+          <button type="button" onClick={() => setEditing(e => ({ ...e, [row.id]: { ...row } }))} style={{ background:'white', border:'1px solid #E2E8F0', borderRadius:6, padding:'4px 10px', fontSize:'.75rem', cursor:'pointer', color:'#0B6E76', fontWeight:600 }}>Edit</button>
+          <button type="button" onClick={() => del(row.id)} style={{ background:'white', border:'1px solid #FCA5A5', borderRadius:6, padding:'4px 10px', fontSize:'.75rem', cursor:'pointer', color:'#DC2626', fontWeight:600 }}>Delete</button>
+        </div>
+      </div>
+    )
+  }
+
+  function RowEditor({ draft, existingId, onCancel }) {
+    const [d, setD] = React.useState(draft)
+    function up(k, v) { setD(x => ({ ...x, [k]: v })) }
+    function toggleDay(dow) {
+      const s = new Set(d.days_of_week || [])
+      if (s.has(dow)) s.delete(dow); else s.add(dow)
+      up('days_of_week', Array.from(s).sort((a,b) => a-b))
+    }
+    const lab  = { fontSize:'.7rem', color:'#6B7280', fontWeight:600, textTransform:'uppercase', letterSpacing:'.04em', marginBottom:3 }
+    const inp  = { width:'100%', padding:'6px 8px', border:'1px solid #E2E8F0', borderRadius:6, fontSize:'.8rem' }
+    return (
+      <div style={{ padding:12, border:'1px solid #0B6E76', borderRadius:8, background:'#F0FDFA', marginBottom:8 }}>
+        <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:10, marginBottom:8 }}>
+          <div>
+            <div style={lab}>Label</div>
+            <input value={d.label} onChange={e => up('label', e.target.value)} placeholder="e.g. ARC overnight" style={inp} />
+          </div>
+          <div>
+            <div style={lab}>Rate ($NZD per consult)</div>
+            <input type="number" step="0.01" value={d.rate_nzd} onChange={e => up('rate_nzd', e.target.value)} placeholder="65.00" style={inp} />
+          </div>
+        </div>
+        <div style={{ marginBottom:8 }}>
+          <div style={lab}>Days of week (NZT)</div>
+          <div style={{ display:'flex', gap:4, flexWrap:'wrap' }}>
+            {DOW_LABELS.map((lbl, i) => {
+              const on = (d.days_of_week || []).includes(i)
+              return (
+                <button key={i} type="button" onClick={() => toggleDay(i)} style={{ padding:'4px 10px', borderRadius:6, border:`1.5px solid ${on?'#0B6E76':'#E2E8F0'}`, background: on?'#0B6E76':'white', color: on?'white':'#374151', fontWeight:600, fontSize:'.75rem', cursor:'pointer' }}>{lbl}</button>
+              )
+            })}
+          </div>
+        </div>
+        <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:10, marginBottom:8 }}>
+          <div>
+            <div style={lab}>Start (NZT)</div>
+            <input type="time" value={d.start_time_nzt || ''} onChange={e => up('start_time_nzt', e.target.value)} style={inp} />
+          </div>
+          <div>
+            <div style={lab}>End (NZT, wraps if earlier)</div>
+            <input type="time" value={d.end_time_nzt || ''} onChange={e => up('end_time_nzt', e.target.value)} style={inp} />
+          </div>
+        </div>
+        <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr 1fr', gap:10, marginBottom:8 }}>
+          <div>
+            <div style={lab}>Employer filter</div>
+            <select value={d.employer_type || ''} onChange={e => up('employer_type', e.target.value)} style={inp}>
+              <option value="">Any employer</option>
+              <option value="aged_care">Aged care only (ARC)</option>
+            </select>
+          </div>
+          <div>
+            <div style={lab}>Priority</div>
+            <input type="number" value={d.priority} onChange={e => up('priority', Number(e.target.value))} style={inp} />
+          </div>
+          <div>
+            <div style={lab}>Active</div>
+            <label style={{ display:'flex', alignItems:'center', gap:6, fontSize:'.8rem', cursor:'pointer' }}>
+              <input type="checkbox" checked={!!d.active} onChange={e => up('active', e.target.checked)} />
+              {d.active ? 'Enabled' : 'Disabled'}
+            </label>
+          </div>
+        </div>
+        <div style={{ marginBottom:8 }}>
+          <div style={lab}>Notes (optional)</div>
+          <input value={d.notes || ''} onChange={e => up('notes', e.target.value)} placeholder="e.g. overnight on-call cover" style={inp} />
+        </div>
+        <div style={{ display:'flex', gap:8, justifyContent:'flex-end' }}>
+          <button type="button" onClick={onCancel} style={{ background:'white', border:'1px solid #E2E8F0', borderRadius:6, padding:'6px 14px', fontSize:'.8rem', cursor:'pointer', fontWeight:600 }}>Cancel</button>
+          <button type="button" onClick={() => save(d, existingId)} style={{ background:'#0B6E76', border:'none', color:'white', borderRadius:6, padding:'6px 14px', fontSize:'.8rem', cursor:'pointer', fontWeight:700 }}>{existingId ? 'Save' : 'Add rate'}</button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div>
+      {loading && <div style={{ fontSize:'.8rem', color:'#6B7280' }}>Loading shift rates…</div>}
+      {error   && <div style={{ background:'#FEF2F2', border:'1px solid #FECACA', color:'#991B1B', padding:'.4rem .6rem', borderRadius:6, fontSize:'.75rem', marginBottom:8 }}>{error}</div>}
+      {!loading && rows.length === 0 && !adding && (
+        <div style={{ fontSize:'.8rem', color:'#6B7280', fontStyle:'italic', marginBottom:8 }}>No shift rates yet. All consults bill at the day rate above.</div>
+      )}
+      {rows.map(row => (
+        editing[row.id]
+          ? <RowEditor key={row.id} draft={editing[row.id]} existingId={row.id} onCancel={() => setEditing(e => { const n = {...e}; delete n[row.id]; return n })} />
+          : <RowView key={row.id} row={row} />
+      ))}
+      {adding && <RowEditor draft={adding} existingId={null} onCancel={() => setAdding(null)} />}
+      {!adding && (
+        <button type="button" onClick={() => setAdding(emptyDraft())} style={{ background:'white', border:'1.5px dashed #0B6E76', color:'#0B6E76', borderRadius:6, padding:'8px 14px', fontSize:'.8rem', cursor:'pointer', fontWeight:700, width:'100%' }}>+ Add shift rate</button>
+      )}
+    </div>
+  )
+}
+
 // AdminComplianceViewer — read-only summary of another provider's APC +
 // Medical Indemnity compliance state. Loads via the existing
 // provider_compliance endpoint (admin can view any provider's row).
@@ -2623,11 +2822,19 @@ function EditProviderModal({ provider, onClose, onSaved }) {
                   <option value="WT">WT (contractor)</option>
                 </select>
               </div>
-              <div><div style={labelStyle}>Per-consult override ($NZD, optional)</div><input type="number" step="0.01" value={form.base_rate} onChange={e => set('base_rate', e.target.value)} style={inputStyle} placeholder="Blank = default $20 / $10" /></div>
+              <div><div style={labelStyle}>Day rate ($NZD per consult)</div><input type="number" step="0.01" value={form.base_rate} onChange={e => set('base_rate', e.target.value)} style={inputStyle} placeholder="Blank = default $20" /><div style={{ fontSize:'.7rem', color:'#6B7280', marginTop:3 }}>Billed when no shift rate matches the consult time.</div></div>
               <div><div style={labelStyle}>IRD number</div><input value={form.ird_number} onChange={e => set('ird_number', e.target.value)} style={inputStyle} /></div>
               <div style={{ gridColumn:'1 / -1' }}><div style={labelStyle}>Bank account</div><input value={form.bank_account} onChange={e => set('bank_account', e.target.value)} style={inputStyle} /></div>
             </div>
           </div>
+
+          {form.is_provider && (
+            <div style={sectionStyle}>
+              <div style={sectionTitle}>Shift rates (overnight / weekend / ARC)</div>
+              <div style={{ fontSize:'.75rem', color:'#6B7280', marginBottom:'.5rem' }}>Overrides the day rate when a consult falls inside a matching window. Higher priority wins when multiple rows match.</div>
+              <AdminShiftRatesEditor providerId={provider.id} />
+            </div>
+          )}
         </form>
 
         <div style={{ padding:'1rem 1.5rem', borderTop:'1px solid #E2E8F0', display:'flex', justifyContent:'flex-end', gap:'.5rem', background:'#F8FAFC' }}>
