@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, Suspense, lazy } from 'react'
-import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
+import { useParams, useNavigate, useSearchParams, useLocation } from 'react-router-dom'
 import { apiFetch } from '../../lib/api'
 import { formatDob, calculateAge } from '../../lib/dob'
 import { getPatientConsultations, updatePatient, createPatient, getConsultation, updateConsultation, getPatient, getPatientPrescriptions, getPatientDocuments, uploadPatientDocument, deletePatientDocument, patientAllergensApi, patientMedicationsApi, patientConditionsApi, providerTasksApi, resendPrescription } from '../../lib/supabase'
@@ -566,11 +566,28 @@ export default function ClinicianPatient() {
     return () => {
       if (!lockedRef.current) return
       lockedRef.current = false
+      console.log('[complete-debug] UNLOCK CLEANUP firing — resetting consult to waiting', { id, stack: new Error().stack })
       updateConsultation(id, {
         status: 'waiting', provider_display_name: null, provider_id: null,
       }).catch(() => {})
     }
   }, [id, providerId])
+
+  // [complete-debug] Catch any URL change while on ClinicianPatient and
+  // log it with a stack trace so we can see WHO called navigate() when
+  // Patrick reports being thrown to /provider after Complete Encounter.
+  const _location = useLocation()
+  const _prevPath = useRef(_location.pathname)
+  useEffect(() => {
+    if (_prevPath.current !== _location.pathname) {
+      console.log('[complete-debug] URL CHANGED', {
+        from: _prevPath.current,
+        to: _location.pathname,
+        stack: new Error().stack,
+      })
+      _prevPath.current = _location.pathname
+    }
+  }, [_location.pathname])
 
   useEffect(() => {
     async function load() {
