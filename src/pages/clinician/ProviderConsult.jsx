@@ -1039,7 +1039,12 @@ export default function ProviderConsult({ popupMode = false, onEnd, onCapture, c
     // period) goes back to the queue with no charge. This closes the P0 loop
     // where a patient hang-up was firing an auto-finalise + $65 charge.
     if (providerInitiated && patientHere) {
-      if (!popupMode) navigate(`/provider/notes/${id}`)
+      // Keep the prod-tested navigate to the standalone notes page. In
+      // popupMode this still fires — the parent's activeNotes popup opens
+      // briefly and then we navigate away. Preserving the known-good
+      // behavior for real patients; the sandbox (patientHere=false) fix
+      // lives in the else branch below.
+      navigate(`/provider/notes/${id}`)
       return
     }
     // Patient dropped OR phantom call — release the lock so the consult is
