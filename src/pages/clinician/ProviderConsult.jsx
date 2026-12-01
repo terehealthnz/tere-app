@@ -970,14 +970,23 @@ export default function ProviderConsult({ popupMode = false, onEnd, onCapture, c
     // Failed calls skip notes entirely — no transcript, no notes_draft save,
     // just release the lock and drop back to the queue. Complete calls run
     // the normal wrap-up (transcribe → save draft → notes).
+    //
+    // popupMode guard: in popupMode we're a child of ClinicianPatient. The
+    // parent already handled Complete via onEnd({complete:true}) and set
+    // status='complete' on the server; reverting it to 'waiting' here (fired
+    // by LiveKit onDisconnected cleanup after the parent unmounts us) pushes
+    // the just-completed patient back into the queue. Navigation also belongs
+    // to the parent in popupMode — we must not call navigate().
     if (isFailedCall) {
-      try {
-        await updateConsultation(id, {
-          status: 'waiting',
-          provider_id: null,
-          provider_display_name: null,
-        })
-      } catch {}
+      if (!popupMode) {
+        try {
+          await updateConsultation(id, {
+            status: 'waiting',
+            provider_id: null,
+            provider_display_name: null,
+          })
+        } catch {}
+      }
       // Nudge the patient by SMS in case their tab closed/backgrounded
       // during the video hiccup. The in-tab case is already handled by the
       // broadcast → /waiting redirect above; this closes the closed-tab
@@ -996,7 +1005,7 @@ export default function ProviderConsult({ popupMode = false, onEnd, onCapture, c
           }),
         }).catch(() => {})
       }
-      navigate('/provider')
+      if (!popupMode) navigate('/provider')
       return
     }
 
@@ -1030,19 +1039,27 @@ export default function ProviderConsult({ popupMode = false, onEnd, onCapture, c
     // period) goes back to the queue with no charge. This closes the P0 loop
     // where a patient hang-up was firing an auto-finalise + $65 charge.
     if (providerInitiated && patientHere) {
-      navigate(`/provider/notes/${id}`)
+      if (!popupMode) navigate(`/provider/notes/${id}`)
       return
     }
     // Patient dropped OR phantom call — release the lock so the consult is
     // pickable again from the queue. No auto-charge, no notes navigation.
-    try {
-      await updateConsultation(id, {
-        status: 'waiting',
-        provider_id: null,
-        provider_display_name: null,
-      })
-    } catch {}
-    navigate('/provider')
+    //
+    // popupMode skips the status revert + navigate: the parent (ClinicianPatient)
+    // handled Complete via onEnd({complete:true}) which set status='complete' on
+    // the server. Reverting to 'waiting' here would push the just-completed
+    // patient back into the queue and the raw navigate('/provider') would
+    // unmount the parent's notes modal.
+    if (!popupMode) {
+      try {
+        await updateConsultation(id, {
+          status: 'waiting',
+          provider_id: null,
+          provider_display_name: null,
+        })
+      } catch {}
+      navigate('/provider')
+    }
   }
 
   // Return to queue — the "patient never joined" escape hatch. Only enabled
