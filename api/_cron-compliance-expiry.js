@@ -79,12 +79,18 @@ export default async function handler(req, res) {
       findings.cultural_safety.expired.push({ name, expiry: null, days: null, never: true })
     }
 
-    // MCNZ APC
+    // MCNZ APC. Every active provider MUST have one, so NULL is a safety
+    // bug (missing data), not "N/A". Fail loud. Patrick 2026-12-01: his
+    // own APC lapse was silently skipped because apc_expiry_date was NULL
+    // on his provider row. NCNZ below is opt-in (NP/RN only) so NULL there
+    // is still treated as N/A.
     if (p.apc_expiry_date) {
       const days = daysBetween(now, p.apc_expiry_date)
       if (days < 0)                             findings.mcnz_apc.expired.push({ name, expiry: p.apc_expiry_date, days })
       else if (days <= CRITICAL_DAYS_APC)       findings.mcnz_apc.critical.push({ name, expiry: p.apc_expiry_date, days })
       else if (days <= WARN_DAYS_APC)           findings.mcnz_apc.warn.push({ name, expiry: p.apc_expiry_date, days })
+    } else {
+      findings.mcnz_apc.expired.push({ name, expiry: null, days: null, never: true })
     }
 
     // NCNZ APC (only flag if the provider has an NCNZ number — implies NP/RN)
@@ -136,9 +142,9 @@ export default async function handler(req, res) {
     lines.push('')
   }
 
-  section('🚨 MCNZ APC EXPIRED (provider CANNOT prescribe — renew immediately):',
+  section('🚨 MCNZ APC EXPIRED / MISSING (provider CANNOT prescribe — renew or update DB immediately):',
     findings.mcnz_apc.expired,
-    i => `${i.name} — expired ${Math.abs(i.days)}d ago (${nzDate(i.expiry)})`)
+    i => i.never ? `${i.name} — NO EXPIRY DATE ON FILE (data missing, verify APC status NOW)` : `${i.name} — expired ${Math.abs(i.days)}d ago (${nzDate(i.expiry)})`)
 
   section('⏰ MCNZ APC expiring in ≤7 days (CRITICAL):',
     findings.mcnz_apc.critical,
