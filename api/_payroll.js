@@ -14,22 +14,69 @@ import { sendEmail , hasEmailProvider} from './_email-client.js'
 
 const FALLBACK_RATE = 25.00   // used only if a provider row has null base_rate
 
-// ARC after-hours — flat per-consult rate paid to the provider on top of
-// their base_rate. Triggered when the consult is from an aged_care employer
-// AND created between 20:00-08:00 NZT. Overrides base_rate for that consult.
-const ARC_OVERNIGHT_RATE = 65.00
+// Per-consult rate for ARC after-hours work was previously a hardcoded $65
+// constant here. Replaced 2026-12-01 by the provider_shift_rates table
+// (supabase/2026-12-01_provider_shift_rates.sql). Each shift row carries a
+// label, days_of_week, start/end time (NZT), optional employer_type filter,
+// and rate. resolveShiftRate() below picks the first matching row for a
+// consult. No shift match → falls back to providers.base_rate.
 
-function isArcOvernightConsult(consult, agedCareEmployerIds) {
-  if (!consult?.employer_id || !consult?.created_at) return false
-  if (!agedCareEmployerIds.has(String(consult.employer_id))) return false
+// Return the consult's NZT weekday (0=Sun..6=Sat) and minutes-since-midnight.
+// Using Intl so we stay DST-correct without pulling a tz library.
+function consultNzt(consult) {
   try {
-    const hour = Number(
-      new Intl.DateTimeFormat('en-NZ', {
-        hour: 'numeric', hour12: false, timeZone: 'Pacific/Auckland',
-      }).format(new Date(consult.created_at))
-    )
-    return hour >= 20 || hour < 8
-  } catch { return false }
+    const d = new Date(consult.created_at)
+    const parts = new Intl.DateTimeFormat('en-NZ', {
+      weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
+      timeZone: 'Pacific/Auckland',
+    }).formatToParts(d)
+    const wd = parts.find(p => p.type === 'weekday')?.value || ''
+    const hh = Number(parts.find(p => p.type === 'hour')?.value || '0')
+    const mm = Number(parts.find(p => p.type === 'minute')?.value || '0')
+    const dowMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
+    return { weekday: dowMap[wd] ?? -1, minutes: hh * 60 + mm }
+  } catch { return { weekday: -1, minutes: 0 } }
+}
+
+// 'HH:MM:SS' or 'HH:MM' → minutes since midnight.
+function timeToMinutes(s) {
+  if (!s) return 0
+  const [h, m] = String(s).split(':').map(Number)
+  return (h || 0) * 60 + (m || 0)
+}
+
+// Does a half-open window [start, end) in minutes contain the consult time?
+// Handles overnight wrap: if end < start, the window spans midnight.
+function minutesInWindow(minutes, start, end) {
+  if (start === end) return false
+  if (start < end) return minutes >= start && minutes < end
+  return minutes >= start || minutes < end
+}
+
+// Resolve the per-consult rate using the provider's shift rows. Consumer
+// passes the consult, the provider's shift rows sorted by priority DESC,
+// the employer->org_type lookup, and the provider's fallback base_rate.
+// Returns { rate, source } where source is one of 'shift' | 'base_rate' and
+// includes the shift row id when a shift matched.
+function resolveShiftRate(consult, shiftRows, employerTypeById, baseRate) {
+  const { weekday, minutes } = consultNzt(consult)
+  if (weekday < 0) return { rate: baseRate, source: 'base_rate' }
+  const employerType = consult.employer_id
+    ? (employerTypeById.get(String(consult.employer_id)) || null)
+    : null
+  const consultDate = (consult.created_at || '').slice(0, 10)
+  for (const row of shiftRows) {
+    if (!row.active) continue
+    if (row.effective_from && consultDate && consultDate < row.effective_from) continue
+    if (row.effective_until && consultDate && consultDate > row.effective_until) continue
+    if (!Array.isArray(row.days_of_week) || !row.days_of_week.includes(weekday)) continue
+    if (row.employer_type && row.employer_type !== employerType) continue
+    const start = timeToMinutes(row.start_time_nzt)
+    const end   = timeToMinutes(row.end_time_nzt)
+    if (!minutesInWindow(minutes, start, end)) continue
+    return { rate: Number(row.rate_nzd), source: 'shift', shift_rate_id: row.id, label: row.label }
+  }
+  return { rate: baseRate, source: 'base_rate' }
 }
 
 // Every payroll endpoint reads sensitive pay data. Non-admin callers may
@@ -67,34 +114,47 @@ function getPastFortnights(count = 13) {
 }
 
 async function buildSummaries(supabase, period_start, period_end) {
-  const [{ data: providers }, { data: consultations }, { data: payrollRows }] = await Promise.all([
+  const [{ data: providers }, { data: consultations }, { data: payrollRows }, { data: shiftRates }] = await Promise.all([
     supabase.from('providers').select('id,first_name,last_name,credential,color,email,base_rate,gst_registered,gst_number,bank_account').eq('is_active', true).order('first_name'),
     // Pull notes_finalised_at + encounter_completed_at + payroll_override_at
     // alongside provider_id so we can gate payable count on actual sign-off
     // (or an explicit admin override). "Completed" alone is not enough — a
     // provider could hit Complete Encounter without writing notes; we
     // shouldn't pay for that unless admin force-includes with a reason.
-    // employer_id + created_at pulled so we can detect ARC after-hours
-    // and swap in ARC_OVERNIGHT_RATE for those consults.
+    // employer_id + created_at pulled so resolveShiftRate() can match
+    // per-consult against each provider's shift windows (NZT + employer type).
     supabase.from('consultations').select('provider_id,notes_finalised_at,encounter_completed_at,payroll_override_at,employer_id,created_at').eq('status', 'complete').not('provider_id', 'is', null)
       .eq('payment_test_mode', false)
       .eq('is_practice', false)
       .gte('created_at', period_start + 'T00:00:00.000Z')
       .lte('created_at', period_end + 'T23:59:59.999Z'),
     supabase.from('payroll_periods').select('*').eq('period_start', period_start).eq('period_end', period_end),
+    // Shift-rate windows, highest priority first so resolveShiftRate() can
+    // break on the first match.
+    supabase.from('provider_shift_rates').select('id,provider_id,label,days_of_week,start_time_nzt,end_time_nzt,rate_nzd,employer_type,priority,active,effective_from,effective_until').eq('active', true).order('priority', { ascending: false }),
   ])
 
-  // Resolve aged_care employer_ids once per period so per-consult rate
-  // decisions don't need a round-trip each.
+  // Resolve employer -> org_type lookup once per period. Lets each shift
+  // row with a non-null employer_type filter match correctly without
+  // another round trip per consult.
   const periodEmployerIds = Array.from(new Set((consultations || [])
     .map(c => c.employer_id).filter(Boolean).map(String)))
-  const agedCareEmployerIds = new Set()
+  const employerTypeById = new Map()
   if (periodEmployerIds.length) {
     const { data: emps } = await supabase
       .from('employers').select('id,org_type').in('id', periodEmployerIds)
     for (const e of emps || []) {
-      if (e.org_type === 'aged_care') agedCareEmployerIds.add(String(e.id))
+      employerTypeById.set(String(e.id), e.org_type || null)
     }
+  }
+
+  // Index shift rows by provider so resolveShiftRate() loops over only
+  // that provider's windows.
+  const shiftRowsByProvider = new Map()
+  for (const row of shiftRates || []) {
+    const pid = String(row.provider_id)
+    if (!shiftRowsByProvider.has(pid)) shiftRowsByProvider.set(pid, [])
+    shiftRowsByProvider.get(pid).push(row)
   }
 
   // Notes-signed gate — count consults where either notes_finalised_at
@@ -102,30 +162,36 @@ async function buildSummaries(supabase, period_start, period_end) {
   // was recorded (payroll_override_at). Consults with none of the three are
   // excluded from payable (surfaced in review modal with red "✗ notes not
   // signed — excluded" so admin knows why the count differs).
-  // Per-consult counters — split ARC after-hours out so total = base_count *
-  // base_rate + arc_count * ARC_OVERNIGHT_RATE (mixed-rate add up right).
-  const countMap   = {}
-  const arcOvernightCountMap = {}
+  // Per-provider accumulator: total payable + per-source breakdown
+  // (how many consults billed at base vs at a shift rate).
+  const perProvider = {}   // provider_id → { count, total, baseCount, shiftCount }
+  const baseRateByProvider = new Map()
+  for (const p of providers || []) baseRateByProvider.set(String(p.id), Number(p.base_rate ?? FALLBACK_RATE))
+
   for (const c of consultations || []) {
     const signed = !!(c.notes_finalised_at || c.encounter_completed_at || c.payroll_override_at)
     if (!signed) continue
-    countMap[c.provider_id] = (countMap[c.provider_id] || 0) + 1
-    if (isArcOvernightConsult(c, agedCareEmployerIds)) {
-      arcOvernightCountMap[c.provider_id] = (arcOvernightCountMap[c.provider_id] || 0) + 1
-    }
+    const pid = String(c.provider_id)
+    const providerBase = baseRateByProvider.get(pid) ?? FALLBACK_RATE
+    const providerShiftRows = shiftRowsByProvider.get(pid) || []
+    const resolved = resolveShiftRate(c, providerShiftRows, employerTypeById, providerBase)
+    const acc = perProvider[pid] || { count: 0, total: 0, baseCount: 0, shiftCount: 0 }
+    acc.count += 1
+    acc.total += resolved.rate
+    if (resolved.source === 'shift') acc.shiftCount += 1
+    else                             acc.baseCount  += 1
+    perProvider[pid] = acc
   }
   const savedMap = {}
   for (const r of payrollRows || []) savedMap[r.provider_id] = r
 
   return (providers || []).map(p => {
-    const count = countMap[p.id] || 0
+    const acc = perProvider[p.id] || { count: 0, total: 0, baseCount: 0, shiftCount: 0 }
+    const count = acc.count
     const rate  = Number(p.base_rate ?? FALLBACK_RATE)
     const saved = savedMap[p.id]
-    // Mixed-rate total: ARC overnight consults bill ARC_OVERNIGHT_RATE,
-    // everything else bills base_rate. rate_count * rate + arcCount * ARC.
-    const arcCount  = arcOvernightCountMap[p.id] || 0
-    const baseCount = count - arcCount
-    const total = parseFloat((baseCount * rate + arcCount * ARC_OVERNIGHT_RATE).toFixed(2))
+    // Mixed-rate total already summed per-consult in resolveShiftRate().
+    const total = parseFloat(acc.total.toFixed(2))
     // Tere covers GST for GST-registered contractors — additional 15% on
     // top of the base fee (see Ian Mallett query 2026-09-20; TripleO model).
     // If a saved payroll row already has a frozen gst_amount, prefer that
@@ -565,21 +631,40 @@ export default async function handler(req, res) {
       const rows  = consultations || []
       const count = rows.length
       const rate  = Number(prov?.base_rate ?? FALLBACK_RATE)
-      // ARC after-hours — resolve aged_care employer ids, then split count.
+      // Shift-rate resolution (2026-12-01) — per-consult rate comes from
+      // the provider's shift_rates rows, falling back to base_rate when no
+      // window matches.
       const employerIds = Array.from(new Set(rows.map(r => r.employer_id).filter(Boolean).map(String)))
-      const agedCareIds = new Set()
+      const employerTypeById = new Map()
       if (employerIds.length) {
         const { data: emps } = await supabase.from('employers').select('id,org_type').in('id', employerIds)
-        for (const e of emps || []) if (e.org_type === 'aged_care') agedCareIds.add(String(e.id))
+        for (const e of emps || []) employerTypeById.set(String(e.id), e.org_type || null)
       }
-      let arcCount = 0
+      const { data: shiftRows } = await supabase
+        .from('provider_shift_rates')
+        .select('id,provider_id,label,days_of_week,start_time_nzt,end_time_nzt,rate_nzd,employer_type,priority,active,effective_from,effective_until')
+        .eq('provider_id', pid).eq('active', true).order('priority', { ascending: false })
+
+      let runningTotal  = 0
+      let shiftCount    = 0
+      const shiftTotals = {}   // shift_rate_id → { label, count, rate, total }
       for (const r of rows) {
-        const isArc = isArcOvernightConsult(r, agedCareIds)
-        r.per_consult_amount = isArc ? ARC_OVERNIGHT_RATE : rate
-        if (isArc) arcCount++
+        const resolved = resolveShiftRate(r, shiftRows || [], employerTypeById, rate)
+        r.per_consult_amount = resolved.rate
+        r.per_consult_source = resolved.source
+        r.per_consult_shift_label = resolved.label || null
+        runningTotal += resolved.rate
+        if (resolved.source === 'shift') {
+          shiftCount++
+          const k = resolved.shift_rate_id
+          const entry = shiftTotals[k] || { label: resolved.label, count: 0, rate: resolved.rate, total: 0 }
+          entry.count += 1
+          entry.total += resolved.rate
+          shiftTotals[k] = entry
+        }
       }
-      const baseCount = count - arcCount
-      const total = parseFloat((baseCount * rate + arcCount * ARC_OVERNIGHT_RATE).toFixed(2))
+      const baseCount = count - shiftCount
+      const total = parseFloat(runningTotal.toFixed(2))
       // Prefer the frozen gst_amount on the saved payroll row; fall back to
       // live provider status if this is an ad-hoc payslip request.
       const gstAmount = savedRow?.gst_amount != null
@@ -592,8 +677,17 @@ export default async function handler(req, res) {
         provider: prov, period_start: ps, period_end: pe,
         consultations: rows,
         consultation_count: count, base_rate: rate,
-        arc_overnight_count: arcCount,
-        arc_overnight_rate:  ARC_OVERNIGHT_RATE,
+        // Legacy keys kept for the payslip template until it switches to
+        // shift_breakdown below. baseCount / shiftCount mirror the old
+        // "base vs ARC" split so the two-line summary still renders.
+        arc_overnight_count: shiftCount,
+        arc_overnight_rate:  shiftCount
+          ? parseFloat((Object.values(shiftTotals).reduce((s, x) => s + x.total, 0) / Math.max(1, shiftCount)).toFixed(2))
+          : null,
+        // Full per-window breakdown so a future payslip revision can list
+        // each shift rate separately (e.g. "ARC overnight × 4 @ $65").
+        shift_breakdown: Object.values(shiftTotals),
+        base_count: baseCount,
         total_amount:   total,
         gst_amount:     gstAmount,
         gst_number:     prov?.gst_number || null,

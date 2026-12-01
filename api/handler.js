@@ -99,6 +99,9 @@ const AUTH_REQUIRED_ROUTES = new Set([
   // Outbound HL7 to GP PMS via Medical-Objects (REF^I12 with PDF OBX).
   // List + queue + destinations + admin mutations are all admin-gated inline.
   'mo-outbound',
+  // Per-provider shift-rate windows (replaces the hardcoded ARC overnight
+  // rate with a flexible table; see supabase/2026-12-01_provider_shift_rates.sql).
+  'provider-shift-rates',
   // Admin moderation of post-consult thumbs-up testimonials. Public read
   // side (/api/public-testimonials) stays anon. /api/feedback (patient
   // submit from the thank-you email) is also anon, token-gated inline.
@@ -350,6 +353,7 @@ const ROUTES = {
   'provider-mfa':              () => import('./_provider-mfa.js'),
   'team-messages':             () => import('./_team-messages.js'),
   'mo-outbound':               () => import('./_mo-outbound.js'),
+  'provider-shift-rates':      () => import('./_provider-shift-rates.js'),
   'join-room':                 () => import('./_join-room.js'),
   'notify-waitlist':           () => import('./_notify-waitlist.js'),
   'send-waitlist-email':       () => import('./_send-waitlist-email.js'),
