@@ -1262,7 +1262,18 @@ export default function ProviderConsult({ popupMode = false, onEnd, onCapture, c
             return (
               <>
                 <FloatingCallWidget
-                  primaryAction={{ label: '✓ Consult Complete', color: '#059669', onClick: () => endCall(true, 'complete'), disabled: endingCall }}
+                  primaryAction={{ label: '✓ Consult Complete', color: '#059669', onClick: () => {
+                    // In popupMode we must route through onEnd so the parent
+                    // (ClinicianPatient) opens its ProviderNotes popup. Calling
+                    // endCall directly does not surface a result to the parent
+                    // and leaves the provider stuck on the chart with no notes
+                    // modal (sandbox) or dumped to queue (older bug).
+                    if (popupMode && typeof onEnd === 'function') {
+                      onEnd({ complete: true, actions, transcript: transcript || '', callNotes })
+                      return
+                    }
+                    endCall(true, 'complete')
+                  }, disabled: endingCall }}
                   secondaryAction={{ label: '⚠ Failed Call', color: '#DC2626', onClick: () => endCall(true, 'failed'), disabled: endingCall }}
                   isAudioOnly={isPhone}
                   patientName={patientName}
