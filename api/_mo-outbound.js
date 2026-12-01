@@ -141,19 +141,23 @@ export default async function handler(req, res) {
           referringProvider = r.data
         }
 
-        // PDF payload — reuse the GP letter PDF the send-to-GP flow already
-        // produces. Lazy-import to keep the cold-start light for callers
-        // who only hit list endpoints.
-        const { buildGpLetterPdf } = await import('./_gp-letter-pdf.js').catch(() => ({ buildGpLetterPdf: null }))
-        let pdfBytes
-        if (buildGpLetterPdf) {
-          pdfBytes = await buildGpLetterPdf({ consultation, patient: patientForMsg, provider: referringProvider })
-        } else {
-          // Fallback until the shared GP-letter PDF helper is extracted. The
-          // minimal placeholder PDF keeps the outbound surface testable
-          // without blocking on the PDF refactor.
-          pdfBytes = Buffer.from(`%PDF-1.3\n% Tere placeholder — consult ${consultationId}\n`)
-        }
+        // Render the GP letter PDF. Lazy-import _pdf-builders.js so the
+        // list endpoints stay snappy (pdfkit is heavy at cold-start).
+        const { buildGpLetterPdf } = await import('./_pdf-builders.js')
+        const pdfBytes = await buildGpLetterPdf({
+          consultation,
+          patient: patientForMsg,
+          provider: referringProvider,
+          gp: {
+            name: destination.practice_name,
+            practice_name: destination.practice_name,
+            address: destination.address_line || destination.city || null,
+          },
+          // Structured note content isn't persisted in a single column today,
+          // so fall back to the free-text notes_final which the HTML letter
+          // path also uses. The TXT OBX carries the same content separately.
+          noteContent: null,
+        })
 
         const txtContent = consultation.notes_final
           || `Chief complaint: ${consultation.chief_complaint || '(unspecified)'}\n\nFull notes available in attached PDF.`

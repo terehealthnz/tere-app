@@ -2796,3 +2796,185 @@ export async function buildStandingOrderPdf(data) {
     doc.end()
   })
 }
+
+// ── GP letter PDF ─────────────────────────────────────────────────────────
+// Rendered consult-note letter for outbound delivery to the patient's GP
+// (via Medical-Objects outbound rail — see api/_mo-outbound.js and
+// api/_hl7-ref-i12.js). The existing email path in api/_send-to-gp.js emits
+// HTML and relies on the GP's mail client to render it; this is a true PDF
+// that lands as an ED OBX payload inside a REF^I12 message and is what
+// the receiving Medtech / MyPractice PMS will display in the patient's
+// chart by default.
+//
+// Input shape (all strings or nested strings; builder tolerates missing):
+//   consultation     — { chief_complaint, notes_final, notes_finalised_at, consultation_date }
+//   patient          — { first_name, last_name, dob, nhi, sex, address }
+//   provider         — { first_name, last_name, credentials, mcnz, hpi_cpn, email }
+//   gp               — { name, practice_name, address, email } (receiving GP, optional)
+//   noteContent      — same shape as _send-to-gp.js: {presentingHistory, medicalHistory,
+//                        allergies, socialHistory, examination:{...}, mdm, plan, accSection}
+//                      If omitted the builder falls back to notes_final free-text.
+
+export async function buildGpLetterPdf(data = {}) {
+  return new Promise((resolve, reject) => {
+    const doc = new PDFDocument({ margin: 50, size: 'A4' })
+    const chunks = []
+    doc.on('data', c => chunks.push(c))
+    doc.on('end', () => resolve(Buffer.concat(chunks)))
+    doc.on('error', reject)
+
+    const W     = doc.page.width
+    const LEFT  = 50
+    const RIGHT = W - 50
+
+    const consultation = data.consultation || {}
+    const patient      = data.patient      || {}
+    const provider     = data.provider     || {}
+    const gp           = data.gp           || {}
+    const n            = data.noteContent  || {}
+    const exam         = n.examination     || {}
+
+    const consultDate = consultation.consultation_date || consultation.notes_finalised_at || new Date()
+    const dateStr = new Date(consultDate).toLocaleDateString('en-NZ', {
+      timeZone: 'Pacific/Auckland', day: 'numeric', month: 'long', year: 'numeric',
+    })
+
+    // Header
+    doc.rect(0, 0, W, 70).fill('#0D2B45')
+    doc.fillColor('white').font('Helvetica-Bold').fontSize(22).text('Tere Health', LEFT, 20)
+    doc.font('Helvetica').fontSize(10)
+      .text('terehealth.co.nz · Tere Health Limited · HPI-O G11238-E', LEFT, 46)
+    const logo = tereLogoBuffer()
+    if (logo) {
+      try { doc.image(logo, RIGHT - 60, 10, { fit: [50, 50], align: 'right' }) } catch {}
+    }
+
+    let y = 90
+
+    // Patient bar
+    doc.rect(LEFT, y, RIGHT - LEFT, 48).fill('#F0F9FF')
+    doc.rect(LEFT, y, 4, 48).fill('#0B6E76')
+    doc.fillColor('#0D2B45').font('Helvetica-Bold').fontSize(12)
+      .text(`${patient.first_name || ''} ${patient.last_name || ''}`.trim() || 'Patient', LEFT + 12, y + 8)
+    const dobStr = patient.dob
+      ? new Date(patient.dob).toLocaleDateString('en-NZ', { day: '2-digit', month: 'short', year: 'numeric' })
+      : '—'
+    doc.font('Helvetica').fontSize(10).fillColor('#374151')
+      .text(`NHI: ${patient.nhi || '—'}   ·   DOB: ${dobStr}   ·   Sex: ${patient.sex || '—'}`, LEFT + 12, y + 26)
+    doc.fillColor('#6B7280').fontSize(9)
+      .text(`Telehealth consultation — ${dateStr}`, LEFT + 12, y + 40)
+    y += 60
+
+    // Salutation
+    doc.fillColor('#1A2A33').font('Helvetica').fontSize(11)
+      .text(`Dear ${gp.name ? 'Dr ' + gp.name : 'Colleague'},`, LEFT, y, { width: RIGHT - LEFT })
+    y = doc.y + 10
+
+    // Opening paragraph
+    doc.text(
+      `I am writing to provide a summary of a telehealth consultation conducted via the Tere Health platform on ${dateStr} with your patient, ${patient.first_name || ''} ${patient.last_name || ''}${patient.nhi ? ' (NHI: ' + patient.nhi + ')' : ''}.`,
+      LEFT, y, { width: RIGHT - LEFT },
+    )
+    y = doc.y + 10
+
+    // Section helper. Draws a section header + body. Advances y and
+    // paginates if we're running out of room.
+    const section = (label, body) => {
+      if (y > doc.page.height - 120) { doc.addPage(); y = 50 }
+      doc.font('Helvetica-Bold').fontSize(10).fillColor('#0B6E76')
+        .text(label.toUpperCase(), LEFT, y, { characterSpacing: 1, width: RIGHT - LEFT })
+      y = doc.y + 2
+      doc.moveTo(LEFT, y).lineTo(RIGHT, y).strokeColor('#E2E8F0').lineWidth(0.75).stroke()
+      y += 6
+      doc.font('Helvetica').fontSize(10).fillColor('#1A2A33')
+      const text = body == null || body === '' ? '—' : String(body)
+      doc.text(text, LEFT, y, { width: RIGHT - LEFT })
+      y = doc.y + 10
+    }
+
+    section('Presenting complaint', consultation.chief_complaint)
+    section('Presenting history', n.presentingHistory)
+    section('Medical history',    n.medicalHistory)
+    section('Allergies',          n.allergies || 'NKDA')
+    section('Social history',     n.socialHistory)
+
+    // Examination — table when we have structured vitals, free-text otherwise.
+    if (y > doc.page.height - 160) { doc.addPage(); y = 50 }
+    doc.font('Helvetica-Bold').fontSize(10).fillColor('#0B6E76')
+      .text(
+        `EXAMINATION${provider.first_name ? ` — performed by ${[provider.first_name, provider.last_name].filter(Boolean).join(' ')}` : ''}${provider.credentials ? ', ' + provider.credentials : ''}`,
+        LEFT, y, { characterSpacing: 1, width: RIGHT - LEFT },
+      )
+    y = doc.y + 2
+    doc.moveTo(LEFT, y).lineTo(RIGHT, y).strokeColor('#E2E8F0').lineWidth(0.75).stroke()
+    y += 6
+    doc.font('Helvetica').fontSize(10).fillColor('#1A2A33')
+
+    const examRow = (label, value) => {
+      if (!value || value === 'Not clinically indicated — N/A') return
+      doc.font('Helvetica-Bold').fontSize(9).fillColor('#6B7280')
+        .text(label, LEFT, y, { width: 100 })
+      doc.font('Helvetica').fontSize(10).fillColor('#1A2A33')
+        .text(String(value), LEFT + 110, y, { width: RIGHT - LEFT - 110 })
+      y = Math.max(doc.y, y + 14) + 2
+    }
+    examRow('General',     exam.general)
+    examRow('Vitals',      exam.vitals)
+    examRow('MSK',         exam.msk)
+    examRow('Respiratory', exam.respiratory)
+    examRow('Cardiac',     exam.cardiac)
+    examRow('Abdomen',     exam.abdomen)
+    examRow('Skin',        exam.skin)
+    examRow('Neuro',       exam.neurological)
+    examRow('HEENT',       exam.heent)
+    // If nothing structured is set but the consult has free-text final notes,
+    // emit those so the letter still has clinical content.
+    if (!Object.values(exam).some(v => v && v !== 'Not clinically indicated — N/A') && consultation.notes_final) {
+      doc.text(String(consultation.notes_final), LEFT, y, { width: RIGHT - LEFT })
+      y = doc.y + 6
+    }
+    y += 8
+
+    section('Medical decision making', n.mdm)
+    section('Plan',                    n.plan)
+    if (n.accSection) section('ACC', n.accSection)
+
+    // Closing + signature block
+    if (y > doc.page.height - 140) { doc.addPage(); y = 50 }
+    doc.font('Helvetica').fontSize(10).fillColor('#1A2A33')
+      .text('Please do not hesitate to contact us if you have any questions regarding this patient\'s care.', LEFT, y, { width: RIGHT - LEFT })
+    y = doc.y + 18
+    doc.text('Kind regards,', LEFT, y, { width: RIGHT - LEFT })
+    y = doc.y + 24
+
+    const providerLine = `${[provider.first_name, provider.last_name].filter(Boolean).join(' ')}${provider.credentials ? ', ' + provider.credentials : ''}`.trim()
+    if (providerLine) {
+      doc.font('Helvetica-Bold').fontSize(11).fillColor('#0D2B45')
+        .text(providerLine, LEFT, y, { width: RIGHT - LEFT })
+      y = doc.y + 2
+    }
+    const regLineParts = []
+    if (provider.mcnz)    regLineParts.push(`MCNZ ${provider.mcnz}`)
+    if (provider.hpi_cpn) regLineParts.push(`HPI-CPN ${provider.hpi_cpn}`)
+    if (regLineParts.length) {
+      doc.font('Helvetica').fontSize(9).fillColor('#6B7280')
+        .text(regLineParts.join(' · '), LEFT, y, { width: RIGHT - LEFT })
+      y = doc.y + 2
+    }
+    if (provider.email) {
+      doc.font('Helvetica').fontSize(9).fillColor('#6B7280')
+        .text(provider.email, LEFT, y, { width: RIGHT - LEFT })
+      y = doc.y + 2
+    }
+
+    // Footer. Keep on the last page; no fixed position because the body
+    // can paginate. Draw ~ 60pt from the bottom of whatever the final page
+    // ended up being.
+    const footerY = doc.page.height - 60
+    doc.fillColor('#9CA3AF').font('Helvetica').fontSize(8)
+      .text('Tere Health Limited · terehealth.co.nz · HPI-O G11238-E', LEFT, footerY, { width: RIGHT - LEFT })
+    doc.text('This letter contains confidential patient information. If received in error please destroy and notify us immediately.', LEFT, footerY + 12, { width: RIGHT - LEFT })
+
+    doc.end()
+  })
+}
