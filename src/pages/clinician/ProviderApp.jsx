@@ -113,7 +113,14 @@ function bufferInfo(c, now) {
   const totalMins = Math.floor(elapsedMs / 60000)
   const h = Math.floor(totalMins / 60)
   const m = totalMins % 60
-  const label = h > 0 ? `${h}h ${m}m waiting` : `${m}m waiting`
+  // Cap anything over 24h as "24h+ waiting" — triple-digit hour counts
+  // (sandbox crust, real stale rows) read as absurd and look bad in the
+  // queue. The sandbox sweep cron handles cleanup, but the cap is a
+  // defence-in-depth so the queue never surfaces "1041h waiting" again.
+  const label =
+    totalMins >= 24 * 60 ? '24h+ waiting'
+    : h > 0 ? `${h}h ${m}m waiting`
+    : `${m}m waiting`
   if (totalMins >= 60) return { label, color: '#DC2626', bg: '#FEE2E2' }
   if (totalMins >= 30) return { label, color: '#D97706', bg: '#FEF3C7' }
   return { label, color: '#059669', bg: '#D1FAE5' }
