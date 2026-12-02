@@ -212,8 +212,13 @@ export async function seedPracticePatientsForProvider(supabase, provider) {
     // ARC branch: link to the shared sandbox aged_care facility so the
     // bucket derivation in api/_consult-bucket.js returns aged_care_overnight
     // (20:00-08:00 NZT) or aged_care_day (08:00-20:00 NZT), and the $125 /
-    // $65 pricing in api/_consultations.js resolves correctly. fee_tier
-    // 'resident' mirrors the real ARC prod flow in api/_create-consultation.js.
+    // $65 pricing in api/_consultations.js resolves correctly.
+    //
+    // fee_tier is deliberately NOT set here — the comment in
+    // supabase/2026-11-05_aged_care_org_type.sql confirms it's a pricing-layer
+    // value, not a DB column. Including it in the upsert blows up every seed
+    // with "Could not find the 'fee_tier' column of 'consultations' in the
+    // schema cache".
     const consultFields = {
       patient_id:         usedPatientId,
       patient_first_name: p.first_name,
@@ -231,7 +236,6 @@ export async function seedPracticePatientsForProvider(supabase, provider) {
       employer_id:        p.is_arc ? arcEmployerId : null,
       employer_paid:      p.is_arc ? true          : false,
       employer_name:      p.is_arc ? 'Sandbox Rest Home (practice)' : null,
-      fee_tier:           p.is_arc ? 'resident'    : null,
       calling_on_behalf_name: p.calling_on_behalf_name || null,
       calling_on_behalf_role: p.calling_on_behalf_role || null,
       // Zero out notes state on every seed so a prior training run's
