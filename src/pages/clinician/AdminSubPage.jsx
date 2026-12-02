@@ -9,7 +9,7 @@
 
 import React, { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { providerLogout } from '../../lib/api'
+import { providerLogout } from '../../lib/providerLogout'
 import { AdminMessagesTab, AnalyticsTab, BookingsTab } from './AdminApp.jsx'
 import TereChatTab from '../../components/clinician/TereChatTab.jsx'
 
