@@ -1,6 +1,7 @@
 import { guardProvider } from './_auth.js'
 import { resolveDataMode } from './_provider-access-gate.js'
 import { ensurePracticeSandbox } from './_practice-seed.js'
+import { getConsultBucket } from './_consult-bucket.js'
 
 export default async function handler(req, res) {
   if (req.method !== 'GET') return res.status(405).end()
@@ -64,13 +65,40 @@ export default async function handler(req, res) {
     if (activeRes.error) throw activeRes.error
 
     const seen = new Set()
-    const consultations = [...(activeRes.data || []), ...(paidWaitlistRes.data || [])]
+    let consultations = [...(activeRes.data || []), ...(paidWaitlistRes.data || [])]
       .filter(c => {
         if (seen.has(c.id)) return false
         seen.add(c.id)
         return true
       })
       .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
+
+    // Consult-bucket routing. Providers with a non-empty allowed_consult_buckets
+    // allowlist only see consults whose derived bucket is in the list. NULL or
+    // empty = see everything (default). See api/_consult-bucket.js and
+    // supabase/2026-12-01_provider_consult_bucket_routing.sql.
+    //
+    // Enforced server-side so the row never leaves Supabase to a provider who
+    // isn't rostered for it — a UK locum rostered 'aged_care_overnight' only
+    // can't accidentally claim a $65 public retail consult that rolled over
+    // from the day queue.
+    const buckets = auth.provider?.allowed_consult_buckets
+    if (Array.isArray(buckets) && buckets.length > 0) {
+      const allowed = new Set(buckets)
+
+      // Resolve employer org_type for any consult referencing an employer so
+      // the bucket derivation (aged_care overnight/day vs employer) is correct.
+      const employerIds = [...new Set(consultations.map(c => c.employer_id).filter(Boolean))]
+      const employerOrgTypeById = new Map()
+      if (employerIds.length) {
+        const { data: emps } = await supabase.from('employers')
+          .select('id, org_type')
+          .in('id', employerIds)
+        for (const e of (emps || [])) employerOrgTypeById.set(e.id, e.org_type || null)
+      }
+
+      consultations = consultations.filter(c => allowed.has(getConsultBucket(c, employerOrgTypeById)))
+    }
 
     // Return the effective data mode so the UI can render banner + toggle
     // state without a second round-trip. Gated providers can't turn it

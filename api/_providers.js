@@ -181,6 +181,10 @@ const UPDATE_ALLOWLIST = new Set([
   // Admin-assigned overnight ARC shift flag (2026-11-28). Separate from
   // sms_on_call so daytime self-opt-in can't leak into 3am pager.
   'sms_on_call_overnight',
+  // Consult-bucket routing allowlist (2026-12-01). NULL = see all queue
+  // buckets. Non-empty array = provider only sees consults whose derived
+  // bucket matches. See api/_consult-bucket.js for bucket values.
+  'allowed_consult_buckets',
 ])
 
 // Subset of UPDATE_ALLOWLIST that a provider can edit on their OWN row via
@@ -516,6 +520,28 @@ export default async function handler(req, res) {
       const v = validateHpiCpn(patch.hpi_number)
       if (!v.valid) return res.status(400).json({ error: v.reason, field: 'hpi_number', validation: 'failed' })
       patch.hpi_number = String(patch.hpi_number).trim().toUpperCase()
+    }
+
+    // Consult-bucket allowlist validation. Empty array or NULL clears the
+    // restriction (see-everything default). Any non-empty array must contain
+    // only known bucket values — reject typos early so a provider doesn't
+    // silently end up with an unmatchable allowlist (empty queue forever).
+    if ('allowed_consult_buckets' in patch) {
+      const raw = patch.allowed_consult_buckets
+      if (raw == null) {
+        patch.allowed_consult_buckets = null
+      } else if (!Array.isArray(raw)) {
+        return res.status(400).json({ error: 'allowed_consult_buckets must be an array or null', field: 'allowed_consult_buckets', validation: 'not_array' })
+      } else if (raw.length === 0) {
+        patch.allowed_consult_buckets = null
+      } else {
+        const { isKnownBucket } = await import('./_consult-bucket.js')
+        const bad = raw.filter(b => !isKnownBucket(b))
+        if (bad.length) {
+          return res.status(400).json({ error: `Unknown bucket(s): ${bad.join(', ')}`, field: 'allowed_consult_buckets', validation: 'unknown_bucket' })
+        }
+        patch.allowed_consult_buckets = [...new Set(raw)]
+      }
     }
 
     // Numeric range validation (Blacklock WEB-0923-0706338251).

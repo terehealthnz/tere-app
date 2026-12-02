@@ -508,6 +508,64 @@ function SendContractModal({ provider, onClose, onSent }) {
 // the parent surfaces via a green banner. Auto-generates 6-digit PIN if empty.
 const COLOR_SWATCHES = ['#0B6E76','#7C3AED','#DC2626','#059669','#D97706','#0EA5E9','#EC4899','#0D2B45']
 
+// CONSULT_BUCKETS mirrors api/_consult-bucket.js — kept inline here so the
+// frontend doesn't need to import a backend file. If you add a new bucket,
+// add it in both places (and update supabase/2026-12-01_provider_consult_bucket_routing.sql comment).
+const CONSULT_BUCKETS_UI = [
+  { value: 'aged_care_overnight', label: 'Aged-care overnight',      hint: '$125 flat • 8pm-8am NZT • facility-paid' },
+  { value: 'aged_care_day',       label: 'Aged-care daytime',        hint: '$65 / $25 ACC • 8am-8pm NZT • facility-paid' },
+  { value: 'pho_rural',           label: 'PHO enrolled (rural GP)',  hint: 'Capitation-funded, no per-consult charge' },
+  { value: 'employer',            label: 'Employer-paid',            hint: 'Workplace/B2B consults (MFA, Seafood NZ, etc.)' },
+  { value: 'public',              label: 'Public self-pay retail',   hint: '$65 standard • includes self-pay ACC' },
+]
+
+// AdminConsultBucketEditor — multi-select of consult buckets the provider is
+// allowed to see in their queue. Empty selection = see all (default). A
+// non-empty selection restricts the provider's queue server-side via
+// providers.allowed_consult_buckets (api/_get-queue.js reads this per-request).
+function AdminConsultBucketEditor({ value, onChange, sectionStyle, sectionTitle, pill }) {
+  const selected = new Set(Array.isArray(value) ? value : [])
+  const restricted = selected.size > 0
+
+  function toggle(bucket) {
+    const next = new Set(selected)
+    if (next.has(bucket)) next.delete(bucket); else next.add(bucket)
+    onChange([...next])
+  }
+  function clearAll() { onChange([]) }
+
+  return (
+    <div style={sectionStyle}>
+      <div style={sectionTitle}>Queue routing — allowed consult types</div>
+      <div style={{ fontSize:'.75rem', color:'#6B7280', marginBottom:'.75rem', lineHeight:1.5 }}>
+        Leave all unticked = this provider sees <strong>every</strong> consult in the queue (default). Tick one or more to restrict — the provider will only see consults of the selected types in their dashboard. Enforced server-side.
+      </div>
+      <div style={{ display:'flex', flexDirection:'column', gap:'.5rem' }}>
+        {CONSULT_BUCKETS_UI.map(b => (
+          <label key={b.value} style={{ ...pill(selected.has(b.value)), alignItems:'flex-start', padding:'10px 12px' }}>
+            <input
+              type="checkbox"
+              checked={selected.has(b.value)}
+              onChange={() => toggle(b.value)}
+              style={{ marginTop:3 }}
+            />
+            <span style={{ display:'flex', flexDirection:'column', gap:2 }}>
+              <span style={{ fontSize:'.875rem', fontWeight:600 }}>{b.label}</span>
+              <span style={{ fontSize:'.72rem', color:'#6B7280', fontWeight:400 }}>{b.hint}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+      <div style={{ marginTop:'.75rem', fontSize:'.72rem', color: restricted ? '#B45309' : '#6B7280', background: restricted ? '#FFFBEB' : 'transparent', border: restricted ? '1px solid #FDE68A' : 'none', borderRadius:6, padding: restricted ? '.5rem .75rem' : 0 }}>
+        {restricted
+          ? <>⚠️ Restricted — provider sees only {selected.size} of {CONSULT_BUCKETS_UI.length} buckets. <button type="button" onClick={clearAll} style={{ marginLeft:8, background:'none', border:0, color:'#0B6E76', cursor:'pointer', fontWeight:600, textDecoration:'underline', padding:0 }}>Clear restriction</button></>
+          : <>No restriction — provider sees all consult buckets.</>
+        }
+      </div>
+    </div>
+  )
+}
+
 // AdminShiftRatesEditor — inline list+edit for a provider's shift-rate
 // windows (provider_shift_rates table, 2026-12-01 migration). Each window
 // is a label + days-of-week + start/end NZT + rate + optional employer_type
@@ -2603,6 +2661,12 @@ function EditProviderModal({ provider, onClose, onSaved }) {
     // Overnight ARC on-call shift — admin-only flag. Separate from the
     // self-service sms_on_call daytime toggle (ProviderApp top-nav).
     sms_on_call_overnight: !!provider.sms_on_call_overnight,
+    // Consult-bucket routing allowlist. Empty array / null = see all buckets
+    // (default). Non-empty = provider only sees consults of these types in
+    // their queue. See api/_consult-bucket.js for bucket derivation.
+    allowed_consult_buckets: Array.isArray(provider.allowed_consult_buckets)
+      ? [...provider.allowed_consult_buckets]
+      : [],
   })
   const [submitting, setSubmitting] = React.useState(false)
   const [error, setError] = React.useState(null)
@@ -2627,6 +2691,11 @@ function EditProviderModal({ provider, onClose, onSaved }) {
       // Postgres clears the timestamptz column (empty string would
       // fail type coercion).
       if (payload.patient_access_from === '') payload.patient_access_from = null
+      // Consult-bucket routing: empty array = clear restriction (see all).
+      // Server treats null and [] identically.
+      if (Array.isArray(payload.allowed_consult_buckets) && payload.allowed_consult_buckets.length === 0) {
+        payload.allowed_consult_buckets = null
+      }
       const res = await apiFetch(`/api/providers?id=${provider.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -2749,6 +2818,16 @@ function EditProviderModal({ provider, onClose, onSaved }) {
                 <span style={{ fontSize:'.875rem' }}>🌙 Overnight ARC on-call (20:00-08:00 NZT)</span>
               </label>
             </div>
+          )}
+
+          {form.is_provider && (
+            <AdminConsultBucketEditor
+              value={form.allowed_consult_buckets}
+              onChange={v => set('allowed_consult_buckets', v)}
+              sectionStyle={sectionStyle}
+              sectionTitle={sectionTitle}
+              pill={pill}
+            />
           )}
 
           {((form.is_provider && form.can_prescribe) || form.is_authorised_signer || form.is_admin) && (
