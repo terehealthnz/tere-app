@@ -387,7 +387,7 @@ function FunnelPanel({ days }) {
   )
 }
 
-function AnalyticsTab() {
+export function AnalyticsTab() {
   const [range, setRange] = useState(7)
   const [data, setData] = useState([])
   const [loading, setLoading] = useState(true)
@@ -776,7 +776,7 @@ function SettingsTab({ navigate, displayName }) {
 
 // ── Bookings tab ──────────────────────────────────────────────────────────────
 
-function BookingsTab() {
+export function BookingsTab() {
   const [bookings, setBookings] = useState([])
   const [loading, setLoading] = useState(true)
   const [filter, setFilter] = useState('upcoming')
@@ -1156,7 +1156,7 @@ const TICKET_CATEGORY_LABEL = {
   prescription: '💊 Prescription', billing: '💳 Billing', follow_up: '📋 Follow-up',
   technical: '🔧 Technical', complaint: '⚠️ Complaint', other: '💬 Other',
 }
-function AdminMessagesTab({ setMsgBadge }) {
+export function AdminMessagesTab({ setMsgBadge }) {
   const [tickets, setTickets] = useState(null)
   const [notifs, setNotifs] = useState([])
   const [loading, setLoading] = useState(true)

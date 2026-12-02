@@ -62,6 +62,10 @@ function AdminNavMenu({ navigate }) {
   const items = [
     { label: '← Queue',           onClick: () => go('/provider') },
     { label: '← Dashboard',       onClick: () => go('/clinician/dashboard') },
+    { label: '✉️ Messages',       onClick: () => go('/admin/messages') },
+    { label: '💬 Tere Chat',      onClick: () => go('/admin/chat') },
+    { label: '📊 Analytics',      onClick: () => go('/admin/analytics') },
+    { label: '📆 Bookings',       onClick: () => go('/admin/bookings') },
     { label: '🔬 Validation',     onClick: () => go('/vitals-validate/dashboard') },
     { label: '🚩 Feature flags',  onClick: () => go('/clinician/admin/flags') },
     { label: 'Sign out',          onClick: signOut, danger: true },

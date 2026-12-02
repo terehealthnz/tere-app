@@ -122,6 +122,10 @@ const ClinicianLogin      = lazy(() => import('./components/clinician/Login'))
 const Dashboard           = lazy(() => import('./components/clinician/Dashboard'))
 const ConsultView         = lazy(() => import('./components/clinician/ConsultView'))
 const Admin               = lazy(() => import('./components/clinician/Admin'))
+const AdminMessagesPage   = lazy(() => import('./pages/clinician/AdminSubPage').then(m => ({ default: m.AdminMessagesPage })))
+const AdminChatPage       = lazy(() => import('./pages/clinician/AdminSubPage').then(m => ({ default: m.AdminChatPage })))
+const AdminAnalyticsPage  = lazy(() => import('./pages/clinician/AdminSubPage').then(m => ({ default: m.AdminAnalyticsPage })))
+const AdminBookingsPage   = lazy(() => import('./pages/clinician/AdminSubPage').then(m => ({ default: m.AdminBookingsPage })))
 const AdminFlags          = lazy(() => import('./pages/clinician/AdminFlags'))
 const NotesCompletion     = lazy(() => import('./pages/clinician/NotesCompletion'))
 const ChangePassword      = lazy(() => import('./pages/clinician/ChangePassword'))
@@ -362,8 +366,14 @@ export default function App() {
         {/* /admin used to render AdminApp (a mobile-first dashboard with
             bottom-nav tabs). Patrick's call 2026-12-01: kill the mobile shell
             and route /admin at the desktop Admin panel directly so there's
-            only one admin surface app-wide. */}
+            only one admin surface app-wide. The legacy AdminApp tabs
+            (Messages, Tere Chat, Analytics, Bookings) are reached via
+            standalone sub-pages so the desktop menu dropdown can link them. */}
         <Route path="/admin"                  element={<Admin />} />
+        <Route path="/admin/messages"         element={<AdminMessagesPage />} />
+        <Route path="/admin/chat"             element={<AdminChatPage />} />
+        <Route path="/admin/analytics"        element={<AdminAnalyticsPage />} />
+        <Route path="/admin/bookings"         element={<AdminBookingsPage />} />
         <Route path="/admin/payroll"          element={<AdminPayroll />} />
         <Route path="/provider/earnings"      element={<ProviderEarnings embedded={false} />} />
         <Route path="/provider/test-call"     element={<ProviderTestCall />} />
