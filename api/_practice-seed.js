@@ -49,6 +49,35 @@ function detNhi(providerId, patientKey) {
   return 'PRAC' + chars[h[0] % 24] + chars[h[1] % 24] + chars[h[2] % 24] + chars[h[3] % 24]
 }
 
+// Shared sandbox aged-care facility. One row for all providers — the sandbox
+// consult for Mavis Whitmore (the ARC resident) links here so it routes
+// correctly through the aged_care bucket (api/_consult-bucket.js) and gets
+// $125 overnight / $65 day pricing (api/_consultations.js server-authoritative
+// enforcement). Deterministic UUID so repeated seeds upsert in place.
+const SANDBOX_ARC_EMPLOYER_ID = detUuid('practice-aged-care-facility', 'global', 'v1')
+
+async function ensureSandboxArcEmployer(supabase) {
+  const fields = {
+    company_name:     'Sandbox Rest Home (practice)',
+    org_type:         'aged_care',
+    is_active:        true,
+    contact_name:     'Sandbox RN on duty',
+    contact_phone:    '+6402904323427',
+    site_address:     '1 Practice Lane, Sandbox, 9999',
+    site_phone:       '+6402904323427',
+    billing_email:    'practice.billing@example.test',
+    billing_contact_name: 'Sandbox Billing',
+    require_employee_match: false,
+    // No slug — this facility isn't reachable via /work/[slug], only
+    // via the sandbox seeder.
+  }
+  // Upsert by fixed id so repeated seeds don't accumulate rows.
+  const { error } = await supabase.from('employers')
+    .upsert({ id: SANDBOX_ARC_EMPLOYER_ID, ...fields }, { onConflict: 'id' })
+  if (error) console.error('[practice-seed] sandbox ARC employer upsert failed (non-fatal):', error.message)
+  return SANDBOX_ARC_EMPLOYER_ID
+}
+
 const MOCK_PATIENTS = [
   {
     key: 'aroha-mitchell',
@@ -88,6 +117,31 @@ const MOCK_PATIENTS = [
     medications: [],
     conditions: [{ condition: 'Recurrent urinary tract infection', icd10_code: 'N39.0', status: 'active' }],
   },
+  {
+    // Sandbox ARC resident. Routes via SANDBOX_ARC_EMPLOYER_ID so the bucket
+    // derivation in api/_consult-bucket.js returns 'aged_care_overnight' (if
+    // seeded 20:00-08:00 NZT) or 'aged_care_day' (08:00-20:00 NZT). Lets a
+    // UK locum restricted to aged_care_overnight see this patient overnight;
+    // Patrick (no restriction) sees her any time of day.
+    key: 'mavis-whitmore',
+    first_name: 'Mavis',   last_name: 'Whitmore', date_of_birth: '1943-04-22',
+    phone: '+6402904323427', email: 'practice.mavis@example.test',
+    complaint: 'Rest-home RN requesting review — 82F resident, new-onset confusion since dinner, low-grade fever 37.9, possible UTI. Known mild dementia at baseline.',
+    allergens: [],
+    medications: [
+      { drug: 'Paracetamol', dose: '1 g', frequency: 'QID PRN', indication: 'Analgesia' },
+      { drug: 'Amlodipine',  dose: '5 mg', frequency: 'mane',    indication: 'Hypertension' },
+    ],
+    conditions: [
+      { condition: 'Mild Alzheimer dementia', icd10_code: 'G30.0', status: 'active' },
+      { condition: 'Hypertension',            icd10_code: 'I10',   status: 'active' },
+      { condition: 'Recurrent UTI',           icd10_code: 'N39.0', status: 'active' },
+    ],
+    // ARC-specific markers — applied to the consult, not the patient row.
+    is_arc:               true,
+    calling_on_behalf_name: 'Jenny Reeves, RN',
+    calling_on_behalf_role: 'rn',
+  },
 ]
 
 async function countPracticeForProvider(supabase, providerId) {
@@ -103,6 +157,13 @@ async function countPracticeForProvider(supabase, providerId) {
 // Idempotent seed. Same (provider, patient) always maps to the same row IDs,
 // so this can be called any number of times and converges to the same state.
 export async function seedPracticePatientsForProvider(supabase, provider) {
+  // Upsert the shared sandbox ARC facility once per seed run. Failures are
+  // non-fatal — the ARC patient still inserts; her consult just won't link to
+  // the aged_care facility and will bucket as 'public' instead of
+  // 'aged_care_*'. We log so a bucket-routing test that mysteriously fails
+  // has a breadcrumb.
+  const arcEmployerId = await ensureSandboxArcEmployer(supabase)
+
   const results = []
   for (const p of MOCK_PATIENTS) {
     const patientId = detUuid('practice-patient', provider.id, p.key)
@@ -147,6 +208,12 @@ export async function seedPracticePatientsForProvider(supabase, provider) {
 
     // Consultation: same treatment. Find any active practice consult for this
     // patient, update in place; else insert fresh with deterministic id.
+    //
+    // ARC branch: link to the shared sandbox aged_care facility so the
+    // bucket derivation in api/_consult-bucket.js returns aged_care_overnight
+    // (20:00-08:00 NZT) or aged_care_day (08:00-20:00 NZT), and the $125 /
+    // $65 pricing in api/_consultations.js resolves correctly. fee_tier
+    // 'resident' mirrors the real ARC prod flow in api/_create-consultation.js.
     const consultFields = {
       patient_id:         usedPatientId,
       patient_first_name: p.first_name,
@@ -161,6 +228,12 @@ export async function seedPracticePatientsForProvider(supabase, provider) {
       provider_id:        provider.id,
       is_practice:        true,
       cooldown_until:     null,
+      employer_id:        p.is_arc ? arcEmployerId : null,
+      employer_paid:      p.is_arc ? true          : false,
+      employer_name:      p.is_arc ? 'Sandbox Rest Home (practice)' : null,
+      fee_tier:           p.is_arc ? 'resident'    : null,
+      calling_on_behalf_name: p.calling_on_behalf_name || null,
+      calling_on_behalf_role: p.calling_on_behalf_role || null,
       // Zero out notes state on every seed so a prior training run's
       // finalised notes don't lock the editor read-only next time the
       // provider revisits the same seeded consult ID. Without this,
