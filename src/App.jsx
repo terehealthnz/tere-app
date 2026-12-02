@@ -359,7 +359,11 @@ export default function App() {
         <Route path="/provider/consult/:id"   element={<ProviderConsult />} />
         <Route path="/clinician/patient/:id"  element={<ClinicianPatient />} />
         <Route path="/provider/notes/:id"     element={<ProviderNotes />} />
-        <Route path="/admin"                  element={<AdminApp />} />
+        {/* /admin used to render AdminApp (a mobile-first dashboard with
+            bottom-nav tabs). Patrick's call 2026-12-01: kill the mobile shell
+            and route /admin at the desktop Admin panel directly so there's
+            only one admin surface app-wide. */}
+        <Route path="/admin"                  element={<Admin />} />
         <Route path="/admin/payroll"          element={<AdminPayroll />} />
         <Route path="/provider/earnings"      element={<ProviderEarnings embedded={false} />} />
         <Route path="/provider/test-call"     element={<ProviderTestCall />} />
