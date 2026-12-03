@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react'
 import { getPatients, getPatient, getPatientConsultations, updatePatient, mergePatients } from '../../lib/supabase'
 import { formatDob } from '../../lib/dob'
 import CreateProviderTaskModal from '../../components/clinician/CreateProviderTaskModal.jsx'
+import SendBackToQueueModal from '../../components/clinician/SendBackToQueueModal.jsx'
 
 const NAVY = '#0D2B45'
 const TEAL = '#0B6E76'
@@ -249,6 +250,7 @@ function PatientProfile({ patientId, onClose, onMerge }) {
   const [taskModalOpen, setTaskModalOpen] = useState(false)
   const [taskParentId, setTaskParentId]   = useState(null)  // null = admin picks; set = pre-filled from a consult row
   const [taskFlash, setTaskFlash]         = useState(null)
+  const [sendBackOpen, setSendBackOpen]   = useState(false)
 
   useEffect(() => {
     async function load() {
@@ -315,21 +317,45 @@ function PatientProfile({ patientId, onClose, onMerge }) {
             {patient.total_consultations ? ` · ${patient.total_consultations} visit${patient.total_consultations === 1 ? '' : 's'}` : ''}
           </div>
         </div>
-        <button
-          onClick={() => { setTaskParentId(null); setTaskModalOpen(true) }}
-          disabled={history.length === 0}
-          title={history.length === 0 ? 'Patient has no prior consults — a task must attach to a completed consult' : 'Create a provider task (represcribe, callback, review result, etc.)'}
-          style={{
-            background: history.length === 0 ? '#E2E8F0' : TEAL,
-            color: history.length === 0 ? '#9CA3AF' : 'white',
-            border: 'none', borderRadius: 8, padding: '.5rem 1rem',
-            fontWeight: 700, fontSize: '.875rem',
-            cursor: history.length === 0 ? 'not-allowed' : 'pointer',
-            fontFamily: FF, whiteSpace: 'nowrap',
-          }}>
-          ➕ Create task
-        </button>
+        <div style={{ display: 'flex', gap: '.5rem', flexWrap: 'wrap' }}>
+          <button
+            onClick={() => setSendBackOpen(true)}
+            title="Admin: re-queue patient and choose billing treatment (reopen vs new consult + fee waiver). NOT a 'go back' button."
+            style={{
+              background: 'white',
+              color: NAVY,
+              border: `1.5px solid ${NAVY}`,
+              borderRadius: 8, padding: '.5rem 1rem',
+              fontWeight: 700, fontSize: '.875rem',
+              cursor: 'pointer',
+              fontFamily: FF, whiteSpace: 'nowrap',
+            }}>
+            🔁 Re-queue (billing)
+          </button>
+          <button
+            onClick={() => { setTaskParentId(null); setTaskModalOpen(true) }}
+            disabled={history.length === 0}
+            title={history.length === 0 ? 'Patient has no prior consults — a task must attach to a completed consult' : 'Create a provider task (represcribe, callback, review result, etc.)'}
+            style={{
+              background: history.length === 0 ? '#E2E8F0' : TEAL,
+              color: history.length === 0 ? '#9CA3AF' : 'white',
+              border: 'none', borderRadius: 8, padding: '.5rem 1rem',
+              fontWeight: 700, fontSize: '.875rem',
+              cursor: history.length === 0 ? 'not-allowed' : 'pointer',
+              fontFamily: FF, whiteSpace: 'nowrap',
+            }}>
+            ➕ Create task
+          </button>
+        </div>
       </div>
+
+      {sendBackOpen && (
+        <SendBackToQueueModal
+          patient={patient}
+          onClose={() => setSendBackOpen(false)}
+          onDone={() => { setTaskFlash('Patient re-queued.') ; setTimeout(() => setTaskFlash(null), 3000) }}
+        />
+      )}
 
       {taskFlash && (
         <div style={{ background: '#D1FAE5', color: '#065F46', padding: '.5rem .875rem', borderRadius: 8, marginBottom: '1rem', fontSize: '.8125rem', fontWeight: 600 }}>
