@@ -978,15 +978,19 @@ export default function ProviderConsult({ popupMode = false, onEnd, onCapture, c
     // the just-completed patient back into the queue. Navigation also belongs
     // to the parent in popupMode — we must not call navigate().
     if (isFailedCall) {
-      if (!popupMode) {
-        try {
-          await updateConsultation(id, {
-            status: 'waiting',
-            provider_id: null,
-            provider_display_name: null,
-          })
-        } catch {}
-      }
+      // Always revert status back to waiting + release the lock, regardless
+      // of popupMode. The Complete path has a parent-side status handler
+      // (onEnd({complete:true}) → ClinicianPatient opens notes which later
+      // flips status), but the Failed path has no parent-side equivalent.
+      // 2026-12-03: popupMode Failed Call left Nadjela Salimi's consult
+      // stuck at status='in_progress' with the widget frozen on-screen.
+      try {
+        await updateConsultation(id, {
+          status: 'waiting',
+          provider_id: null,
+          provider_display_name: null,
+        })
+      } catch {}
       // Nudge the patient by SMS in case their tab closed/backgrounded
       // during the video hiccup. The in-tab case is already handled by the
       // broadcast → /waiting redirect above; this closes the closed-tab
@@ -1005,7 +1009,14 @@ export default function ProviderConsult({ popupMode = false, onEnd, onCapture, c
           }),
         }).catch(() => {})
       }
-      if (!popupMode) navigate('/provider')
+      if (popupMode) {
+        // Signal the parent (ClinicianPatient) to dismiss the widget.
+        // Without this the parent keeps activeCall set and the widget stays
+        // frozen on-screen with the provider stuck on the chart.
+        if (typeof onEnd === 'function') onEnd()
+      } else {
+        navigate('/provider')
+      }
       return
     }
 
