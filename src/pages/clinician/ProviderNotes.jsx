@@ -1052,12 +1052,12 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
     const steps = [
       { label: 'Saving clinical notes',    status: 'pending' },
       { label: 'Charging patient',         status: 'pending' },
-      ...(isAcc ? [{ label: 'Submitting ACC claim', status: 'pending' }] : []),
+      ...(isAcc ? [{ label: 'Queueing ACC claim for admin', status: 'pending' }] : []),
       { label: 'Sending patient summary',  status: 'pending' },
     ]
     setFinaliseSteps(steps)
 
-    const result = { chargeCents, accClaimNumber: null, chargeError: null, accError: null }
+    const result = { chargeCents, accClaimNumber: null, accClaimPending: false, chargeError: null, accError: null }
     let currentSteps = [...steps]
 
     function setStep(i, patch) {
@@ -1199,36 +1199,28 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
         setStep(1, { status: 'done', detail: 'No payment hold — skipped' })
       }
 
-      // ── Step 2 (conditional): ACC claim ─────────────────────────────────────
+      // ── Step 2 (conditional): queue ACC claim for admin ────────────────────
+      // Admin files ACC claims by logging in to the ACC portal directly (2026-12-03
+      // flow change — no auto-API lodgement). At finalise we just mark the
+      // consult as pending admin filing; admin picks it up from Admin > ACC,
+      // creates the claim in ACC's portal, enters the claim number back via
+      // /api/acc-claim-invoice action=mark_lodged.
+      //
+      // Previously called /api/acc-claims here which 400'd whenever no real
+      // ACC claim number was already on the consult (which is always, since
+      // the number is only knowable after admin files). UI then showed
+      // "Failed — retry from PMS" which was misleading — the claim was fine,
+      // just not yet filed.
       const accStepIdx = isAcc ? 2 : -1
       if (isAcc) {
         setStep(accStepIdx, { status: 'running' })
         try {
-          const accRes  = await apiFetch('/api/acc-claims', {
-            method:'POST', headers:{'Content-Type':'application/json'},
-            body: JSON.stringify({
-              consultationId:  id,
-              providerId:      sessionStorage.getItem('providerId'),
-              providerName,
-              providerHpi:     sessionStorage.getItem('providerHpiNumber') || '',
-              providerType:    'specialist',
-            }),
-          })
-          const accData = await accRes.json()
-          if (accData.ok) {
-            result.accClaimNumber = accData.claimNumber
-            result.accSimulated   = accData.simulated
-            setStep(accStepIdx, {
-              status: 'done',
-              detail: accData.simulated ? `Claim ${accData.claimNumber} (test)` : `Claim ${accData.claimNumber}`,
-            })
-          } else {
-            result.accError = accData.error
-            setStep(accStepIdx, { status: 'error', detail: accData.error || 'ACC submission failed' })
-          }
+          await updateConsultation(id, { acc_claim_status: 'pending_admin_filing' })
+          result.accClaimPending = true
+          setStep(accStepIdx, { status: 'done', detail: 'Queued for admin filing' })
         } catch (e) {
-          result.accError = e.message
-          setStep(accStepIdx, { status: 'error', detail: 'ACC submission error — retry from PMS' })
+          result.accError = e?.message || 'Could not mark claim as pending'
+          setStep(accStepIdx, { status: 'error', detail: 'Could not mark claim as pending — admin will still see it in ACC tab' })
         }
       }
 
@@ -1371,10 +1363,16 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
                 </span>
               </div>
             )}
-            {finaliseResult.accError && (
+            {finaliseResult.accClaimPending && !finaliseResult.accClaimNumber && (
               <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center' }}>
                 <span style={{ color:'rgba(255,255,255,.6)', fontSize:'.875rem' }}>ACC claim</span>
-                <span style={{ color:'#FCA5A5', fontWeight:600, fontSize:'.8125rem' }}>Failed — retry from PMS tab</span>
+                <span style={{ color:'#6EE7B7', fontWeight:600, fontSize:'.8125rem' }}>✓ Queued for admin filing</span>
+              </div>
+            )}
+            {finaliseResult.accError && !finaliseResult.accClaimPending && (
+              <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center' }}>
+                <span style={{ color:'rgba(255,255,255,.6)', fontSize:'.875rem' }}>ACC claim</span>
+                <span style={{ color:'#FCA5A5', fontWeight:600, fontSize:'.8125rem' }}>Not saved — check Admin &gt; ACC</span>
               </div>
             )}
             {finaliseResult.chargeCents > 0 && !finaliseResult.chargeError && (
