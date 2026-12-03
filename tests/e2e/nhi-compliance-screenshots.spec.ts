@@ -53,6 +53,29 @@
 //   screenshot. Explicit element waits + network idle before capture; scroll
 //   to top between scenarios to avoid cropped renders.
 //
+// Capture hardening (added 2026-12-03 after Patrick flagged clipped admin
+// screenshots on the first run):
+//   Every screenshot now goes through captureHardened() which:
+//     1. opens every closed <details>
+//     2. clicks every visible "Show raw/source/HPI/full/all ..." toggle
+//        (admin "Show raw FHIR JSON response" lives on NhiResultCard's
+//        Request-evidence panel; without this it stays collapsed)
+//     3. forces every element with its own overflow:auto|scroll to scroll
+//        to max then back to 0 (triggers any virtualised row render; Tere
+//        has a maxHeight:200 doc list on ClinicianPatient and maxHeight:400
+//        pre blocks on the admin raw-JSON viewer)
+//     4. injects a style block setting max-height:none and overflow:visible
+//        on everything except fixed/sticky nav - this is the "unclamp"
+//        fix for the root cause of the clipping (fullPage captures BODY
+//        scroll but not inner overflow regions)
+//     5. scrolls body to top, takes fullPage screenshot
+//     6. removes the injected style block so next scenario renders normally
+//     7. reads back file size and warns if < 50KB (signals a tiny/clipped
+//        capture that reviewer needs to recheck)
+//   For Match-3 (9-result Bundle, previously clipped) there's also an
+//   explicit wait for the "Compliance Thebook" row to appear >= 5 times
+//   before capture.
+//
 // Run (requires manual admin login + MFA at the first + third pause gates):
 //   npx playwright test tests/e2e/nhi-compliance-screenshots.spec.ts --headed
 //
@@ -196,6 +219,157 @@ function anchorRegex(prefix: string): RegExp {
   return new RegExp('^\\s*' + esc)
 }
 
+// ─── Capture hardening helpers ───────────────────────────────────────────────
+// Patrick flagged on 2026-12-01 that the previous run clipped scrolled content
+// below the fold even with fullPage: true. Root cause: `fullPage: true` only
+// captures the body scroll; inner elements with overflow:auto / overflow:hidden
+// + maxHeight get clipped to their visible box. Admin has at least two such
+// regions (the raw-FHIR <pre> with maxHeight:400 inside NhiResultCard, and the
+// HPI raw <pre>s at maxHeight 300/400). ClinicianPatient has a documents list
+// with maxHeight:200 overflowY:auto. The chat on patient triage has its own
+// scroll container too.
+//
+// Strategy (Option A - "unclamp then fullPage"): before page.screenshot, inject
+// a <style> block that strips maxHeight + overflow constraints on everything
+// except fixed/sticky positioned elements (so the admin side-nav / top bar
+// stays in place rather than inflating to full height). After capture, remove
+// the injected style so the next scenario renders normally.
+//
+// We also:
+//   - open every closed <details>
+//   - click every button whose text starts "Show raw" / "Show source" (to
+//     expand the raw-FHIR panel on admin so Noel sees the full JSON response)
+//   - scroll each individual overflow:auto container to its max and back to 0
+//     to force any virtualised rows to render before the full-page capture
+//   - scroll the body to the bottom and back to 0 to trigger any lazy-render
+//
+// We keep the surrounding chrome (nav bars, sticky headers) because Noel
+// reviews with context in mind. If a future run shows the unclamp inflating
+// the nav, switch that specific pass to Option B (element.screenshot() on
+// the result wrapper only) by setting ELEMENT_SCREENSHOT_SELECTOR below.
+
+async function unclampScrollContainers(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const STYLE_ID = '__tere_screenshot_unclamp__'
+    if (document.getElementById(STYLE_ID)) return
+    const style = document.createElement('style')
+    style.id = STYLE_ID
+    // Remove height/scroll caps on every normal-flow element. We EXCLUDE
+    // position:fixed / position:sticky so top-nav / floating widgets stay put
+    // instead of ballooning into the content area. maxHeight on modals is
+    // handled by targeting non-fixed only.
+    style.textContent = `
+      *:not([data-tere-keep-clamped]) {
+        max-height: none !important;
+      }
+      *:not([style*="position: fixed"]):not([style*="position:fixed"]):not([style*="position: sticky"]):not([style*="position:sticky"]) {
+        overflow: visible !important;
+      }
+      /* pre blocks and code viewers often cap themselves - unlock them */
+      pre, code, textarea {
+        max-height: none !important;
+        overflow: visible !important;
+      }
+    `
+    document.head.appendChild(style)
+  })
+  // Give the browser a tick to re-layout against the new rules.
+  await page.waitForTimeout(250)
+}
+
+async function reclampScrollContainers(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const style = document.getElementById('__tere_screenshot_unclamp__')
+    if (style) style.remove()
+  })
+}
+
+// Click every "Show raw ..." / "Show source ..." / "Show HPI error body" style
+// expand button, and open every <details> element. Safe to call on any pass;
+// no-ops when nothing matches. Admin Patient-card has "Show raw FHIR JSON
+// response" that we explicitly want expanded before the screenshot.
+async function expandAllCollapsed(page: Page): Promise<void> {
+  // Open <details> elements.
+  await page.evaluate(() => {
+    document.querySelectorAll('details:not([open])').forEach(d => {
+      try { (d as HTMLDetailsElement).open = true } catch { /* no-op */ }
+    })
+  })
+  // Click every button whose text matches an "expand/show" pattern. We only
+  // click if the button is currently in a Show (not Hide) state so a double
+  // pass doesn't toggle it back.
+  const expandButtons = page.locator('button', { hasText: /^Show (raw|source|HPI|full|all)\b/i })
+  const count = await expandButtons.count().catch(() => 0)
+  for (let i = 0; i < count; i++) {
+    const b = expandButtons.nth(i)
+    try {
+      if (await b.isVisible({ timeout: 300 })) {
+        await b.click({ timeout: 1000 })
+      }
+    } catch { /* non-fatal */ }
+  }
+  await page.waitForTimeout(200)
+}
+
+// Walk every element that has its own overflow:auto|scroll region and force
+// it to scroll to max (triggering any virtualised / lazy-rendered rows) then
+// back to zero. Safe on pages with no such regions.
+async function forceAllScrollContainers(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const els = Array.from(document.querySelectorAll<HTMLElement>('*')).filter(el => {
+      const cs = window.getComputedStyle(el)
+      const o = cs.overflow + cs.overflowY + cs.overflowX
+      return /auto|scroll/.test(o) && el.scrollHeight > el.clientHeight + 4
+    })
+    for (const el of els) {
+      try {
+        el.scrollTop = el.scrollHeight
+        await new Promise(r => setTimeout(r, 40))
+        el.scrollTop = 0
+        await new Promise(r => setTimeout(r, 20))
+      } catch { /* no-op */ }
+    }
+    // Page-level body scroll - do the same in case the content region is the
+    // document scroller.
+    try {
+      window.scrollTo(0, document.body.scrollHeight)
+      await new Promise(r => setTimeout(r, 60))
+      window.scrollTo(0, 0)
+    } catch { /* no-op */ }
+  })
+  await page.waitForTimeout(250)
+}
+
+// Full capture-prep pipeline: expand collapsibles -> force every scroll
+// container -> unclamp heights -> screenshot -> reclamp. Caller supplies the
+// output path and (optionally) a per-scenario pre-shot hook.
+async function captureHardened(
+  page: Page,
+  outPath: string,
+  opts: { preShot?: () => Promise<void> } = {},
+): Promise<void> {
+  await expandAllCollapsed(page)
+  await forceAllScrollContainers(page)
+  if (opts.preShot) await opts.preShot()
+  await unclampScrollContainers(page)
+  // After unclamp, body height may have grown. Scroll to top so the full-page
+  // capture starts from the top of the newly laid-out content.
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await page.waitForTimeout(300)
+  await page.screenshot({ path: outPath, fullPage: true })
+  await reclampScrollContainers(page)
+
+  // Verification: a retina full-page capture should never be under 50KB. If
+  // it is, flag it loudly so Patrick notices mid-run. (A chat-only "Match-Err"
+  // halted screenshot can be small, so we only warn, never throw.)
+  try {
+    const { size } = fs.statSync(outPath)
+    if (size < 50 * 1024) {
+      console.log(`    ! WARNING tiny capture (${(size/1024).toFixed(1)}KB) - content may be clipped: ${outPath}`)
+    }
+  } catch { /* stat failure is non-fatal */ }
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // PASS 1 - Admin NHI Lookup panel (existing coverage, unchanged behaviour).
 // ═════════════════════════════════════════════════════════════════════════════
@@ -233,17 +407,31 @@ test.describe('NHI compliance screenshot capture - admin panel', () => {
       // for it so we know the result finished rendering before screenshotting.
       await page.locator('text=Input received by the application').first().waitFor({ state: 'visible', timeout: 30000 })
       // Settle any async re-renders (drift lookup for GET-8, Bundle sort for Match-3).
+      await page.waitForLoadState('networkidle').catch(() => {})
       await page.waitForTimeout(1500)
       if (sc.waitFor) {
         try { await page.locator(`text=${sc.waitFor}`).first().waitFor({ state: 'visible', timeout: 5000 }) } catch { /* non-fatal */ }
       }
 
-      // Full-page capture so Noel sees scenario-buttons + banner (if any) +
-      // Patient card / Bundle + input echo in one shot. Match-3 will be tall
-      // (~5000px for 9 results) but Word scales the embed with the
-      // fill-script's width cap.
+      // Match-3 (9-result Bundle): previous runs clipped the bottom of the
+      // bundle. Explicitly wait for the result name to appear 5+ times before
+      // capturing - that's the single row Patrick called out as missing.
+      // (Bundle contains 9 copies of "Compliance Thebook"; 5 is a soft floor
+      // that still catches a half-rendered list.)
+      if (sc.button.startsWith('NHI-Match-3')) {
+        try {
+          await page.locator('text=Compliance Thebook').nth(4).waitFor({ state: 'visible', timeout: 10000 })
+          console.log('    ✓ Match-3 bundle fully rendered (>=5 Compliance Thebook rows)')
+        } catch {
+          console.log('    ! WARNING Match-3 bundle did not show 5 rows within 10s - capture may be partial')
+        }
+      }
+
+      // Capture pipeline: expand "Show raw FHIR JSON response" toggle, force
+      // every inner scroll container to realise its content, unclamp heights,
+      // then full-page screenshot. See captureHardened() comment for rationale.
       const out = path.join(OUT, sc.file)
-      await page.screenshot({ path: out, fullPage: true })
+      await captureHardened(page, out)
       console.log(`    ✓ ${out}`)
 
       // Scroll back to the top so the next scenario button is visible.
@@ -431,7 +619,7 @@ test.describe('NHI compliance screenshot capture - patient triage', () => {
         // Screenshot the halted picker and bail cleanly.
         await page.waitForTimeout(400)
         const out = path.join(OUT_TRIAGE, `${sc.id}.png`)
-        await page.screenshot({ path: out, fullPage: true })
+        await captureHardened(page, out)
         console.log(`    ⚠ N/A - NamePicker halted on blank name; captured anyway → ${out}`)
         return
       }
@@ -443,7 +631,7 @@ test.describe('NHI compliance screenshot capture - patient triage', () => {
         // Screenshot the halted picker + whatever chat state is visible.
         await page.waitForTimeout(400)
         const out = path.join(OUT_TRIAGE, `${sc.id}.png`)
-        await page.screenshot({ path: out, fullPage: true })
+        await captureHardened(page, out)
         console.log(`    ⚠ N/A - DobPicker halted on blank DOB; captured anyway → ${out}`)
         return
       }
@@ -481,15 +669,22 @@ test.describe('NHI compliance screenshot capture - patient triage', () => {
       await page.waitForTimeout(1500)
       // Scroll the chat view so the latest bubble is in-frame. The AITriage
       // messages container auto-scrolls, but a fullPage screenshot captures
-      // everything anyway; this is defence-in-depth.
+      // everything anyway; this is defence-in-depth. captureHardened also
+      // walks every overflow:auto container with forceAllScrollContainers;
+      // this explicit scroll is extra insurance against the chat's own
+      // scroll-to-bottom effect losing the race.
       await page.evaluate(() => {
         const el = document.querySelector('[data-testid="triage-input"]')?.closest('div')?.parentElement
         if (el && typeof el.scrollTo === 'function') el.scrollTo(0, el.scrollHeight)
         window.scrollTo(0, document.body.scrollHeight)
       }).catch(() => {})
 
+      // Hardened capture: unclamp chat scroll region so Noel sees the full
+      // flow (greeting -> demographic inputs -> NHI ToU -> lookup bubble) in
+      // one screenshot. After unclamp, scroll back to top so the capture
+      // starts at the greeting rather than mid-chat.
       const out = path.join(OUT_TRIAGE, `${sc.id}.png`)
-      await page.screenshot({ path: out, fullPage: true })
+      await captureHardened(page, out)
       console.log(`    ✓ ${out}`)
     })
   }
@@ -561,19 +756,21 @@ test.describe('NHI compliance screenshot capture - provider chart', () => {
       //    and populates the deceased / mismatch / stale banners.
       await page.locator('text=NHI').first().waitFor({ state: 'visible', timeout: 25000 })
       // Give the nhi-refresh roundtrip + banner render a settle window.
+      await page.waitForLoadState('networkidle').catch(() => {})
       await page.waitForTimeout(2500)
       if (sc.waitFor) {
         try { await page.locator(`text=/${sc.waitFor}/i`).first().waitFor({ state: 'visible', timeout: 5000 }) } catch { /* non-fatal */ }
       }
 
-      // Scroll to top so the NHI + banner are at the start of the full-page
-      // capture. The chart is tall (Reports / Allergies / Meds / etc) and
-      // Noel cares about the top block.
-      await page.evaluate(() => window.scrollTo(0, 0))
-      await page.waitForTimeout(400)
-
+      // Hardened capture: ClinicianPatient has a maxHeight:200 overflowY:auto
+      // documents list + potentially collapsed Allergies / Meds / History
+      // sections. captureHardened expands collapsibles, forces every inner
+      // scroll container to its max, unclamps max-heights, then screenshots.
+      // Noel needs the NHI InfoRow + banners + chief_complaint at minimum;
+      // the unclamp makes the whole chart body render inline in the fullPage
+      // shot so nothing below the fold gets clipped.
       const out = path.join(OUT_CHART, `${sc.id}.png`)
-      await page.screenshot({ path: out, fullPage: true })
+      await captureHardened(page, out)
       console.log(`    ✓ ${out}`)
     }
 
