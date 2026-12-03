@@ -107,6 +107,10 @@ const AUTH_REQUIRED_ROUTES = new Set([
   // submit from the thank-you email) is also anon, token-gated inline.
   'admin-testimonials',
   'admin-arc-outreach-ni',
+  // Admin one-shot seeder for the HNZ NHI compliance screenshot pipeline
+  // (ticket IN-3589). GET upserts a sandbox patient + consult pre-attached
+  // to a test NHI; DELETE tears it back down.
+  'admin-nhi-sandbox-seed',
   // Admin surface for GP scheduled booking: per-provider queue toggles,
   // slot generation, funder config. /api/gp-slots, /api/gp-book, and
   // /api/gp-booking-lookup are anon, flag-gated inline.
@@ -512,6 +516,7 @@ const ROUTES = {
   'feedback':                  () => import('./_feedback.js'),
   'admin-testimonials':        () => import('./_admin-testimonials.js'),
   'admin-arc-outreach-ni':     () => import('./_admin-arc-outreach-ni.js'),
+  'admin-nhi-sandbox-seed':    () => import('./_admin-nhi-sandbox-seed.js'),
   'public-testimonials':       () => import('./_public-testimonials.js'),
   'gp-slots':                  () => import('./_gp-slots.js'),
   'gp-book':                   () => import('./_gp-book.js'),
