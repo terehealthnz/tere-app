@@ -344,6 +344,7 @@ const ROUTES = {
   'pharmacy-contacts':         () => import('./_pharmacy-contacts.js'),
   'patient-heartbeat':         () => import('./_patient-heartbeat.js'),
   'encounter-action':          () => import('./_encounter-action.js'),
+  'call-attempts':             () => import('./_call-attempts.js'),
   'billing-country':           () => import('./_billing-country.js'),
   'record-forward':            () => import('./_record-forward.js'),
   'patient-documents':         () => import('./_patient-documents.js'),

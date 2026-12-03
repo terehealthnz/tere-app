@@ -29,6 +29,7 @@
 import { createClient } from '@supabase/supabase-js'
 import { guardProvider } from './_auth.js'
 import { resolveDataMode } from './_provider-access-gate.js'
+import { recordCallAttempt } from './_call-attempts-lib.js'
 
 function admin() {
   return createClient(
@@ -197,5 +198,28 @@ export default async function handler(req, res) {
   }
 
   response.consultation = updated
+
+  // Per-attempt timeline row. Independent of audit_logs (that's security
+  // audit; this is clinical defensibility). Written for the two button
+  // paths that actually represent "we tried to reach the patient."
+  // complete_encounter isn't a contact attempt so we skip it.
+  if (action === 'call' || action === 'no_answer') {
+    const channel = action === 'call'
+      ? (response.deliveryChannel === 'livekit' ? 'video' : 'phone')
+      : 'unknown'
+    const outcome = action === 'call'
+      ? 'attempted'
+      : (response.dismissed ? 'dismissed_no_show' : 'no_answer')
+    await recordCallAttempt(supabase, {
+      consultationId:      id,
+      providerId:          auth.provider?.id || null,
+      providerDisplayName: auth.provider?.display_name || auth.email || null,
+      channel,
+      outcome,
+      outcomeAt:           action === 'no_answer' ? now : null,
+      reason:              action === 'call' ? (response.reason || null) : null,
+    })
+  }
+
   return res.status(200).json(response)
 }

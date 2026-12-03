@@ -13,6 +13,7 @@ import SendBackToQueueModal from '../../components/clinician/SendBackToQueueModa
 import PatientAccessHistoryModal from '../../components/clinician/PatientAccessHistoryModal'
 import CreateProviderTaskModal from '../../components/clinician/CreateProviderTaskModal'
 import AccConsultWidgets from '../../components/clinician/AccConsultWidgets'
+import CallAttemptsSection from '../../components/clinician/CallAttemptsSection'
 import SupportPersonPrompt from '../../components/clinician/SupportPersonPrompt'
 import IdVerificationPanel from '../../components/clinician/IdVerificationPanel'
 import ChildSafeguardingPanel from '../../components/clinician/ChildSafeguardingPanel'
@@ -1281,6 +1282,12 @@ export default function ClinicianPatient() {
             <div style={{ fontSize: '.625rem', fontWeight: 700, color: TEAL, textTransform: 'uppercase', letterSpacing: '.05em', marginBottom: '.375rem' }}>Chief Complaint</div>
             <div style={{ fontSize: '.9375rem', color: NAVY, lineHeight: 1.6 }}>{consult.chief_complaint}</div>
           </div>
+
+          {/* Per-attempt contact-attempt timeline. Only renders when at least
+              one attempt exists (the component bails on empty). Shipped
+              2026-12-03: clinical defensibility for "we tried to reach the
+              patient" at specific timestamps, visible on-chart. */}
+          <CallAttemptsSection consultationId={id} refreshKey={consult?.call_attempts || 0} />
 
           {/* ACC 'converted' status stays visible on chart even outside the
               wrap-up so provider knows at a glance. Convert action itself
