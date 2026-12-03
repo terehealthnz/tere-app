@@ -971,8 +971,9 @@ export default function ClinicianPatient() {
               ➕ Task
             </button>
             <button onClick={() => setSendBackOpen(true)}
+              title="Admin: re-queue patient and choose billing treatment (reopen vs new consult + fee waiver). NOT a 'go back' button."
               style={{ background: 'rgba(255,255,255,.12)', color: 'white', border: '1px solid rgba(255,255,255,.25)', padding: '6px 12px', borderRadius: 8, cursor: 'pointer', fontFamily: FF, fontWeight: 700, fontSize: '.75rem', whiteSpace: 'nowrap' }}>
-              🔁 Send to queue
+              🔁 Re-queue (billing)
             </button>
           </>
         )}

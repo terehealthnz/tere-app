@@ -73,10 +73,13 @@ export default function SendBackToQueueModal({ patient, onClose, onDone }) {
   return (
     <div style={{ position: 'fixed', inset: 0, zIndex: 200, background: 'rgba(13,43,69,.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem', fontFamily: FF }}>
       <form onSubmit={submit} style={{ background: 'white', borderRadius: 16, maxWidth: 480, width: '100%', padding: '1.5rem' }}>
-        <div style={{ fontWeight: 800, color: NAVY, fontSize: '1.1rem', marginBottom: 4 }}>Send back to provider queue</div>
-        <div style={{ fontSize: '.8rem', color: '#6B7280', marginBottom: 16 }}>
+        <div style={{ fontWeight: 800, color: NAVY, fontSize: '1.1rem', marginBottom: 4 }}>Re-queue patient — billing decision</div>
+        <div style={{ fontSize: '.8rem', color: '#6B7280', marginBottom: 10 }}>
           <strong>{patient.first_name} {patient.last_name}</strong>
           {isNZ() && patient.nhi && <> · NHI {patient.nhi}</>}
+        </div>
+        <div style={{ background: '#FEF3C7', border: '1px solid #FCD34D', color: '#92400E', fontSize: '.8125rem', lineHeight: 1.4, padding: '8px 10px', borderRadius: 8, marginBottom: 16 }}>
+          This is <strong>not</strong> a "go back" button. It re-queues the patient and creates a billing / payroll outcome. Cancel if you just want to leave this chart.
         </div>
 
         <div style={{ marginBottom: 14 }}>
