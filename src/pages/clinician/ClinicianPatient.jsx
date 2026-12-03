@@ -637,6 +637,16 @@ export default function ClinicianPatient() {
           updateConsultation(id, {
             status: 'reviewing', provider_display_name: displayName, provider_id: providerId,
           }).then(() => { lockedRef.current = true }).catch(() => {})
+        } else if (data && ['in_progress', 'reviewing'].includes(data.status) && data.provider_id === providerId) {
+          // Chart opened on a consult already attributed to us (resumed from
+          // a prior session, or re-entering after an abnormal close). Register
+          // the lock so the back-button unlock() + unmount cleanup can revert
+          // status to 'waiting' on exit. Without this, consults stuck at
+          // 'in_progress' with provider_id = us have no path back to the
+          // queue short of a DB update. Caught 2026-12-03 when a popupMode
+          // Failed Call left Nadjela Salimi's consult locked to Patrick and
+          // the back arrow was a no-op.
+          lockedRef.current = true
         }
         if (data?.patient_id) {
           const [pt, pastConsults, imagingRes, rx, docs, allg, meds, conds, hl7Res] = await Promise.all([
