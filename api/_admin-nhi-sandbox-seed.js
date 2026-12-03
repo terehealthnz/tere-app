@@ -116,6 +116,11 @@ async function handleSeed(req, res, nhi) {
     first_name: 'UNKNOWN (GET returned non-200)', last_name: '',
     date_of_birth: null, address: null,
   }
+  // patients.date_of_birth is NOT NULL. HNZ test personas sometimes omit
+  // birthDate, and the negative/malformed fallback never has one. Use a
+  // deterministic placeholder so the row inserts; the chart will still
+  // show the NHI + the empty DOB cell as the compliance evidence.
+  if (!resolved.date_of_birth) resolved.date_of_birth = '1970-01-01'
 
   const patientFields = {
     first_name:    resolved.first_name,
