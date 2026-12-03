@@ -106,8 +106,7 @@ async function resolveDemographics(req, nhi) {
 
 async function handleSeed(req, res, nhi) {
   const supabase = admin()
-  const patientId   = detUuid('nhi-sandbox-patient', nhi)
-  const consultId   = detUuid('nhi-sandbox-consult', nhi)
+  const consultId = detUuid('nhi-sandbox-consult', nhi)
 
   // Negative scenarios (404 / malformed) still seed so the screenshot
   // pipeline can capture the "unknown patient" chart.
@@ -118,25 +117,38 @@ async function handleSeed(req, res, nhi) {
   }
   // patients.date_of_birth is NOT NULL. HNZ test personas sometimes omit
   // birthDate, and the negative/malformed fallback never has one. Use a
-  // deterministic placeholder so the row inserts; the chart will still
-  // show the NHI + the empty DOB cell as the compliance evidence.
+  // deterministic placeholder so the row inserts.
   if (!resolved.date_of_birth) resolved.date_of_birth = '1970-01-01'
 
-  const patientFields = {
-    first_name:    resolved.first_name,
-    last_name:     resolved.last_name,
-    date_of_birth: resolved.date_of_birth,
-    address:       resolved.address,
-    nhi,
-    is_practice:   true,
-  }
-
-  // Upsert on id so repeat runs converge in place.
-  const { error: pErr } = await supabase.from('patients')
-    .upsert({ id: patientId, ...patientFields }, { onConflict: 'id' })
-  if (pErr) {
-    console.error('[admin-nhi-sandbox-seed] patient upsert failed:', pErr.message)
-    return res.status(500).json({ error: `patient upsert failed: ${pErr.message}` })
+  // 2026-12-03: reuse existing patient row if one exists for this NHI.
+  // A prior Admin NHI lookup likely already inserted a row (either prod or
+  // sandbox); the composite patients_identity_idx blocks a second insert
+  // even with a different det-UUID. Reusing the existing row also means
+  // the chart shows whatever real demographics are already stored.
+  let patientId = null
+  const { data: existingByNhi } = await supabase.from('patients')
+    .select('id')
+    .ilike('nhi', nhi)
+    .limit(1)
+    .maybeSingle()
+  if (existingByNhi?.id) {
+    patientId = existingByNhi.id
+  } else {
+    patientId = detUuid('nhi-sandbox-patient', nhi)
+    const patientFields = {
+      id:            patientId,
+      first_name:    resolved.first_name,
+      last_name:     resolved.last_name,
+      date_of_birth: resolved.date_of_birth,
+      address:       resolved.address,
+      nhi,
+      is_practice:   true,
+    }
+    const { error: pErr } = await supabase.from('patients').insert(patientFields)
+    if (pErr) {
+      console.error('[admin-nhi-sandbox-seed] patient insert failed:', pErr.message)
+      return res.status(500).json({ error: `patient insert failed: ${pErr.message}` })
+    }
   }
 
   // provider_id=null so any sandboxed admin can open the chart from the
