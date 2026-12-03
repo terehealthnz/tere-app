@@ -452,6 +452,7 @@ const ROUTES = {
   'cron-break-glass-revoke':   () => import('./_cron-break-glass-revoke.js'),
   'cron-release-abandoned-consults': () => import('./_cron-release-abandoned-consults.js'),
   'cron-notify-on-call-sweep': () => import('./_cron-notify-on-call-sweep.js'),
+  'cron-oncall-hours-boundary': () => import('./_cron-oncall-hours-boundary.js'),
   'cron-pho-reminders':        () => import('./_cron-pho-reminders.js'),
   'pso':                       () => import('./_pso.js'),
   'notify-on-call-trigger':    () => import('./_notify-on-call-trigger.js'),
