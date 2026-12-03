@@ -2372,21 +2372,31 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
             </div>
             {showFeeTierOverride && (
               <>
-                <div style={{ display:'flex', gap:8, marginTop:10 }}>
+                <div style={{ display:'flex', gap:8, marginTop:10, flexWrap:'wrap' }}>
                   {[
                     { val:'nz_resident',   label:'🇳🇿 NZ resident',   price: 65 },
                     { val:'international', label:'🌍 International', price: 100 },
                     { val:'employee',      label:'🧑‍💼 Employee',      price: 0 },
                   ].map(o => (
                     <button key={o.val} onClick={() => { setActualMethod(o.val); setShowFeeTierOverride(false) }}
-                      style={{ flex:1, minHeight:52, borderRadius:10, border:`1.5px solid ${actualMethod===o.val?TEAL:'#E2E8F0'}`, background:actualMethod===o.val?'#EFF9F9':'white', color:actualMethod===o.val?TEAL:'#9CA3AF', fontFamily:FF, fontSize:'.8125rem', fontWeight:700, cursor:'pointer' }}>
+                      style={{ flex:'1 1 120px', minHeight:52, borderRadius:10, border:`1.5px solid ${!isAcc && actualMethod===o.val?TEAL:'#E2E8F0'}`, background:!isAcc && actualMethod===o.val?'#EFF9F9':'white', color:!isAcc && actualMethod===o.val?TEAL:'#9CA3AF', fontFamily:FF, fontSize:'.8125rem', fontWeight:700, cursor:'pointer' }}>
                       <div>{o.label}</div>
                       <div style={{ fontSize:'.6875rem', fontWeight:400, marginTop:2 }}>${o.price}</div>
                     </button>
                   ))}
+                  {/* ACC tile — fires the same ConvertToAccModal used at
+                      diagnosis (ICD-10 picker + injury-event consent). If
+                      the consult is already ACC, show as selected and open
+                      the modal again on click so the provider can review /
+                      update the claim number. */}
+                  <button onClick={() => { setShowAccConvert(true); setShowFeeTierOverride(false) }}
+                    style={{ flex:'1 1 120px', minHeight:52, borderRadius:10, border:`1.5px solid ${isAcc?TEAL:'#E2E8F0'}`, background:isAcc?'#EFF9F9':'white', color:isAcc?TEAL:'#9CA3AF', fontFamily:FF, fontSize:'.8125rem', fontWeight:700, cursor:'pointer' }}>
+                    <div>⚡ ACC</div>
+                    <div style={{ fontSize:'.6875rem', fontWeight:400, marginTop:2 }}>$25 co-pay</div>
+                  </button>
                 </div>
                 <div style={{ fontSize:'.6875rem', color:'#6B7280', marginTop:6, lineHeight:1.5 }}>
-                  Only override if the auto-detected tier is wrong (e.g. NZ resident paid with an overseas-issued card).
+                  Only override if the auto-detected tier is wrong (e.g. NZ resident paid with an overseas-issued card). ACC opens the injury-claim picker.
                 </div>
               </>
             )}
