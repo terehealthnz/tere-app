@@ -713,20 +713,25 @@ export default async function handler(req, res) {
       let resultConsult = null
 
       if (encounter_type === 'reopen') {
-        // 7-day cap: find the most recent completed consult for this patient
-        // within the last 7 days. Older encounters cannot be reopened — admin
-        // must use the waiver path (fresh consult) instead so clinical records
-        // don't blur across episodes of care.
+        // 7-day cap: find the most recent completed OR no-show-dismissed
+        // consult for this patient within the last 7 days. Older encounters
+        // cannot be reopened — admin must use the waiver path (fresh consult)
+        // instead so clinical records don't blur across episodes of care.
+        //
+        // no_show_at added 2026-12-03: when a consult gets dismissed after 3
+        // no-answer attempts, the completed_at column stays NULL, so the
+        // original completed_at-only filter rejected the reopen even for the
+        // obvious "patient finally called us back" case.
         const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
         const { data: recent } = await supabase.from('consultations')
-          .select('id, status, completed_at, created_at, notes_final')
+          .select('id, status, completed_at, no_show_at, created_at, notes_final')
           .eq('patient_id', patient_id)
           .eq('is_practice', practice)
-          .gte('completed_at', cutoff)
-          .order('completed_at', { ascending: false })
+          .or(`completed_at.gte.${cutoff},no_show_at.gte.${cutoff}`)
+          .order('created_at', { ascending: false })
           .limit(1)
         const target = (recent || [])[0]
-        if (!target) return res.status(400).json({ error: 'No completed consult within the last 7 days — use the waiver (fresh consult) path instead.' })
+        if (!target) return res.status(400).json({ error: 'No completed or dismissed consult within the last 7 days — use the waiver (fresh consult) path instead.' })
 
         const { data: updated, error: uErr } = await supabase.from('consultations')
           .update({
@@ -734,6 +739,15 @@ export default async function handler(req, res) {
             reopened_at:     nowIso,
             reopened_by:     auth.provider.id,
             admin_initiated_reason: String(reason).trim().slice(0, 500),
+            // Clear the dismissal stamps so the row reads as waiting, not
+            // as "waiting AND dismissed" (which analytics + queue filters
+            // can mis-count). Idempotent — null to null is a no-op for rows
+            // that were truly completed (not no-show-dismissed).
+            no_show_at:       null,
+            no_answer_count:  0,
+            provider_id:              null,
+            provider_display_name:    null,
+            cooldown_until:           null,
             updated_at:      nowIso,
           })
           .eq('id', target.id)
