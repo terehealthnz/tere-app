@@ -126,14 +126,31 @@ async function handleSeed(req, res, nhi) {
   // even with a different det-UUID. Reusing the existing row also means
   // the chart shows whatever real demographics are already stored.
   let patientId = null
-  const { data: existingByNhi } = await supabase.from('patients')
-    .select('id')
-    .ilike('nhi', nhi)
-    .limit(1)
-    .maybeSingle()
-  if (existingByNhi?.id) {
-    patientId = existingByNhi.id
-  } else {
+
+  // Try several lookup variants — the stored nhi column may be upper/lower,
+  // trimmed, or absent (identity-matched only).
+  async function findExisting() {
+    const normalised = nhi.trim().toUpperCase()
+    const { data: byNhi } = await supabase.from('patients').select('id').ilike('nhi', normalised).limit(1).maybeSingle()
+    if (byNhi?.id) return byNhi.id
+    // Fall back to identity triplet (name + DOB) — same fields the
+    // identity index covers. Works for rows where NHI was never populated
+    // but the patient was created with the same name + DOB.
+    if (resolved.first_name && resolved.last_name && resolved.date_of_birth) {
+      const { data: byIdentity } = await supabase.from('patients')
+        .select('id')
+        .ilike('first_name', resolved.first_name)
+        .ilike('last_name',  resolved.last_name)
+        .eq('date_of_birth', resolved.date_of_birth)
+        .limit(1)
+        .maybeSingle()
+      if (byIdentity?.id) return byIdentity.id
+    }
+    return null
+  }
+
+  patientId = await findExisting()
+  if (!patientId) {
     patientId = detUuid('nhi-sandbox-patient', nhi)
     const patientFields = {
       id:            patientId,
@@ -146,8 +163,22 @@ async function handleSeed(req, res, nhi) {
     }
     const { error: pErr } = await supabase.from('patients').insert(patientFields)
     if (pErr) {
-      console.error('[admin-nhi-sandbox-seed] patient insert failed:', pErr.message)
-      return res.status(500).json({ error: `patient insert failed: ${pErr.message}` })
+      // 23505 = unique_violation. Collision means a row already exists
+      // that our lookup missed (different case, trimmed, etc). Retry the
+      // lookup — one of the variants will match this time because the
+      // conflicting row's values are now known to overlap ours.
+      if (pErr.code === '23505' || /duplicate key/i.test(pErr.message || '')) {
+        const retryId = await findExisting()
+        if (retryId) {
+          patientId = retryId
+        } else {
+          console.error('[admin-nhi-sandbox-seed] patient insert collision but no match found:', pErr.message)
+          return res.status(500).json({ error: `patient insert failed: ${pErr.message} (no colliding row located)` })
+        }
+      } else {
+        console.error('[admin-nhi-sandbox-seed] patient insert failed:', pErr.message)
+        return res.status(500).json({ error: `patient insert failed: ${pErr.message}` })
+      }
     }
   }
 
