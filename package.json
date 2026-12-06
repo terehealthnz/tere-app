@@ -67,12 +67,12 @@
   },
   "devDependencies": {
     "@capacitor/assets": "^3.0.5",
-    "@playwright/test": "^1.60.0",
+    "@playwright/test": "^1.65.2",
     "@resvg/resvg-js": "^2.6.2",
-    "@vitejs/plugin-react": "^4.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "exceljs": "^4.4.0",
-    "vercel": "^59.5.0",
-    "vite": "^6.4.2"
+    "vercel": "^68.5.0",
+    "vite": "^8.4.1"
   },
   "overrides": {
     "uuid": "^11.1.1",
