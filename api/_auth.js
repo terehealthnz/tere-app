@@ -50,7 +50,7 @@ export async function requireProvider(req) {
     if (session) {
       const { data: provider, error: pErr } = await supabase
         .from('providers')
-        .select('id, email, first_name, last_name, is_active, is_admin, is_provider, is_supervisor, is_billing_admin, patient_access_from, practice_only, mfa_enabled, is_pho_coordinator, pho_contract_id, allowed_consult_buckets')
+        .select('id, email, first_name, last_name, is_active, is_admin, is_provider, is_supervisor, is_billing_admin, patient_access_from, practice_only, mfa_enabled, is_pho_coordinator, pho_contract_id, allowed_consult_buckets, rural_practice_id, is_external_practice_gp')
         .eq('id', session.providerId)
         .maybeSingle()
       if (pErr) { console.error('[auth] provider lookup (cookie) failed:', pErr.message); const e = new Error('Provider lookup failed'); e.status = 500; throw e }
@@ -73,7 +73,7 @@ export async function requireProvider(req) {
     const email = userRes.user.email.toLowerCase()
     const { data: provider, error: pErr } = await supabase
       .from('providers')
-      .select('id, email, first_name, last_name, is_active, is_admin, is_provider, is_supervisor, is_billing_admin, patient_access_from, practice_only, mfa_enabled, is_pho_coordinator, pho_contract_id')
+      .select('id, email, first_name, last_name, is_active, is_admin, is_provider, is_supervisor, is_billing_admin, patient_access_from, practice_only, mfa_enabled, is_pho_coordinator, pho_contract_id, rural_practice_id, is_external_practice_gp')
       .ilike('email', email)
       .maybeSingle()
     if (pErr) { console.error('[auth] provider lookup (jwt) failed:', pErr.message); const e = new Error('Provider lookup failed'); e.status = 500; throw e }

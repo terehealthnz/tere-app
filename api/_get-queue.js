@@ -50,16 +50,42 @@ export default async function handler(req, res) {
     // so the provider can retry (they get 3 attempts total before no-show).
     // The client renders a "just released — retry when ready" chip on
     // cooldown rows so it's visually clear the patient hasn't joined yet.
+    //
+    // SouthLink / external-practice GP scoping (2026-12-09). A provider with
+    // rural_practice_id set is scoped to that practice's queue only, and
+    // never sees overflowed rows (overflow_taken_at IS NOT NULL means the
+    // consult has left the practice queue and belongs to the Tere pool).
+    // Tere-employed providers (rural_practice_id NULL) see non-practice
+    // consults plus any practice consult whose overflow_eligible_at window
+    // has expired AND has not been claimed by another Tere provider. This
+    // additional layer sits on top of all existing filters (is_practice,
+    // consult-bucket allowlist, etc).
+    const requestingPracticeId = auth.provider?.rural_practice_id || null
+    const nowIso = new Date().toISOString()
+
+    function applyPracticeScope(q) {
+      if (requestingPracticeId) {
+        return q
+          .eq('rural_practice_id', requestingPracticeId)
+          .is('overflow_taken_at', null)
+      }
+      // Tere internal pool: no practice scope OR overflowed-and-unclaimed.
+      return q
+        .or(`rural_practice_id.is.null,and(overflow_eligible_at.lte.${nowIso},overflow_taken_at.is.null)`)
+    }
+
     const [activeRes, paidWaitlistRes] = await Promise.all([
-      supabase.from('consultations').select('*')
-        .in('status', ACTIVE)
-        .eq('is_practice', practice)
-        .order('created_at', { ascending: true }),
-      supabase.from('consultations').select('*')
-        .eq('status', 'waitlisted')
-        .eq('is_practice', practice)
-        .not('payment_intent_id', 'is', null)
-        .order('created_at', { ascending: true }),
+      applyPracticeScope(
+        supabase.from('consultations').select('*')
+          .in('status', ACTIVE)
+          .eq('is_practice', practice)
+      ).order('created_at', { ascending: true }),
+      applyPracticeScope(
+        supabase.from('consultations').select('*')
+          .eq('status', 'waitlisted')
+          .eq('is_practice', practice)
+          .not('payment_intent_id', 'is', null)
+      ).order('created_at', { ascending: true }),
     ])
 
     if (activeRes.error) throw activeRes.error

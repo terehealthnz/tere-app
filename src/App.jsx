@@ -127,6 +127,10 @@ const AdminChatPage       = lazy(() => import('./pages/clinician/AdminSubPage').
 const AdminAnalyticsPage  = lazy(() => import('./pages/clinician/AdminSubPage').then(m => ({ default: m.AdminAnalyticsPage })))
 const AdminBookingsPage   = lazy(() => import('./pages/clinician/AdminSubPage').then(m => ({ default: m.AdminBookingsPage })))
 const AdminFlags          = lazy(() => import('./pages/clinician/AdminFlags'))
+const AdminTriageRuns     = lazy(() => import('./pages/clinician/AdminTriageRuns'))
+const AdminOpsDrafts      = lazy(() => import('./pages/clinician/AdminOpsDrafts'))
+const AdminPractices      = lazy(() => import('./pages/clinician/AdminPractices'))
+const PracticeReceptionist = lazy(() => import('./pages/practice/PracticeReceptionist'))
 const NotesCompletion     = lazy(() => import('./pages/clinician/NotesCompletion'))
 const ChangePassword      = lazy(() => import('./pages/clinician/ChangePassword'))
 const MfaRequired         = lazy(() => import('./components/clinician/MfaRequired'))
@@ -346,6 +350,7 @@ export default function App() {
         <Route path="/portal/forward-records/:token" element={<ForwardRecords />} />
         <Route path="/work/:slug"             element={<WorkLanding />} />
         <Route path="/work/:slug/intake"      element={<WorkIntake />} />
+        <Route path="/practice/:slug/send-patient" element={<PracticeReceptionist />} />
         <Route path="/arc/:slug"              element={<ArcEntry />} />
         <Route path="/complaints"             element={<Complaints />} />
         <Route path="/watch"                  element={<Watch />} />
@@ -395,6 +400,9 @@ export default function App() {
         <Route path="/clinician/reports"         element={<RadiologyReports />} />
         <Route path="/clinician/admin"        element={<Admin />} />
         <Route path="/clinician/admin/flags"  element={<AdminFlags />} />
+        <Route path="/clinician/admin/triage-runs" element={<AdminTriageRuns />} />
+        <Route path="/clinician/admin/ops-drafts"  element={<AdminOpsDrafts />} />
+        <Route path="/clinician/admin/practices"   element={<AdminPractices />} />
         <Route path="/clinician/state-licenses"       element={<ProviderStateLicenses />} />
         <Route path="/clinician/admin/state-licenses" element={<AdminStateLicenses />} />
         <Route path="/clinician/admin/gp-config"      element={<AdminGpConfig />} />

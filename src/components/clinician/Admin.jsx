@@ -68,6 +68,9 @@ function AdminNavMenu({ navigate }) {
     { label: '📆 Bookings',       onClick: () => go('/admin/bookings') },
     { label: '🔬 Validation',     onClick: () => go('/vitals-validate/dashboard') },
     { label: '🚩 Feature flags',  onClick: () => go('/clinician/admin/flags') },
+    { label: '🤖 Triage runs',    onClick: () => go('/clinician/admin/triage-runs') },
+    { label: '✍️  Ops drafts',     onClick: () => go('/clinician/admin/ops-drafts') },
+    { label: '🏥 Practices',      onClick: () => go('/clinician/admin/practices') },
     { label: 'Sign out',          onClick: signOut, danger: true },
   ]
 

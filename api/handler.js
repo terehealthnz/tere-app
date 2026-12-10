@@ -96,6 +96,18 @@ const AUTH_REQUIRED_ROUTES = new Set([
   'provider-notifications',
   // Internal Tere Chat (provider/admin team channel, 2026-08-05)
   'team-messages',
+  // Admin read of triage_agent_runs (IT resilience triage bot shadow log).
+  // Admin-only enforced inside the handler too.
+  'admin-triage-runs',
+  // Clinical-ops agent tier 1 (classify + draft). GET list, PATCH approve/
+  // reject / edit a draft. Admin-only enforced inside the handler too.
+  'admin-ops-drafts',
+  // SouthLink / PHO fleet management — rural_practices CRUD, access-code
+  // rotation, billing + MO endpoint config. Admin-only inline.
+  'admin-practices',
+  // Monthly platform-fee invoices for practice_platform_saas practices
+  // (list/resend/mark_paid/regenerate). Admin-only inline.
+  'admin-platform-invoices',
   // Outbound HL7 to GP PMS via Medical-Objects (REF^I12 with PDF OBX).
   // List + queue + destinations + admin mutations are all admin-gated inline.
   'mo-outbound',
@@ -453,6 +465,8 @@ const ROUTES = {
   'cron-break-glass-revoke':   () => import('./_cron-break-glass-revoke.js'),
   'cron-release-abandoned-consults': () => import('./_cron-release-abandoned-consults.js'),
   'cron-notify-on-call-sweep': () => import('./_cron-notify-on-call-sweep.js'),
+  'cron-overflow-cascade':     () => import('./_cron-overflow-cascade.js'),
+  'cron-platform-invoices':    () => import('./_cron-platform-invoices.js'),
   'cron-oncall-hours-boundary': () => import('./_cron-oncall-hours-boundary.js'),
   'cron-pho-reminders':        () => import('./_cron-pho-reminders.js'),
   'pso':                       () => import('./_pso.js'),
@@ -515,6 +529,18 @@ const ROUTES = {
   'cron-thank-you-emails':     () => import('./_cron-thank-you-emails.js'),
   'arc-monthly-report':        () => import('./_arc-monthly-report.js'),
   'cron-arc-monthly-report':   () => import('./_cron-arc-monthly-report.js'),
+  // IT resilience triage agent (shadow mode default). Reads signals from
+  // audit_logs + ops tables, matches to a runbook in docs/runbooks/, logs
+  // to triage_agent_runs. Read-only guardrails inside the handler itself.
+  // See docs/triage-agent-architecture.md for enablement sequence.
+  'cron-triage-agent':         () => import('./_cron-triage-agent.js'),
+  'admin-triage-runs':         () => import('./_admin-triage-runs.js'),
+  // Clinical-ops agent tier 1 — cron + admin review endpoint.
+  'cron-ops-agent':            () => import('./_cron-ops-agent.js'),
+  'admin-ops-drafts':          () => import('./_admin-ops-drafts.js'),
+  'admin-practices':           () => import('./_admin-practices.js'),
+  'admin-platform-invoices':   () => import('./_admin-platform-invoices.js'),
+  'practice-receptionist':     () => import('./_practice-receptionist.js'),
   'feedback':                  () => import('./_feedback.js'),
   'admin-testimonials':        () => import('./_admin-testimonials.js'),
   'admin-arc-outreach-ni':     () => import('./_admin-arc-outreach-ni.js'),

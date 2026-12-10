@@ -191,6 +191,42 @@ export default async function handler(req, res) {
   const history = Array.isArray(consult.join_attempt_history) ? consult.join_attempt_history : []
   history.push({ at: startedAt, attempt: attemptNum, kind: 'ring_start' })
 
+  // Overflow claim (2026-12-09 SouthLink). If this consult is practice-scoped
+  // (rural_practice_id set) and the claiming provider is NOT scoped to that
+  // practice, it's a Tere pool pickup after the practice queue timed out.
+  // Stamp overflow_taken_at + overflow_taken_by_provider_id + flip
+  // billing_mode to 'practice_overflow' so the monthly platform_invoices
+  // ledger invoices the practice at Tere rates instead of including it in
+  // the SaaS fee. Only fires once per consult (we only overwrite when
+  // overflow_taken_at IS NULL to be safe on retries).
+  let overflowPatch = {}
+  try {
+    if (
+      providerId &&
+      consult.rural_practice_id &&
+      !consult.overflow_taken_at
+    ) {
+      const { data: provRow } = await supabase
+        .from('providers')
+        .select('rural_practice_id')
+        .eq('id', providerId)
+        .maybeSingle()
+      const providerPracticeId = provRow?.rural_practice_id || null
+      if (providerPracticeId !== consult.rural_practice_id) {
+        overflowPatch = {
+          overflow_taken_at: startedAt,
+          overflow_taken_by_provider_id: providerId,
+          billing_mode: 'practice_overflow',
+        }
+      }
+    }
+  } catch (e) {
+    // Non-fatal. Provider lookup failure must not block the call. The
+    // monthly invoice cron can reconcile missed overflow claims by
+    // checking rural_practice_id + attending provider at close-out.
+    console.error('[initiate-call] overflow claim lookup failed:', e?.message || e)
+  }
+
   const { error: updateErr } = await supabase
     .from('consultations')
     .update({
@@ -208,6 +244,7 @@ export default async function handler(req, res) {
       consultation_type: forcePhone ? 'phone' : 'video',
       ...(providerId ? { provider_id: providerId } : {}),
       ...(providerName ? { provider_display_name: providerName } : {}),
+      ...overflowPatch,
     })
     .eq('id', consultationId)
 
