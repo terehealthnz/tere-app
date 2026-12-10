@@ -99,6 +99,104 @@ SCREENSHOT_PATHS = {
     'nhi-tou-triage':        HOME / 'Downloads' / 'nhi-tou-triage.png',
 }
 
+# ---------------------------------------------------------------------------
+# Video evidence (added 2026-12-06 for IN-3589 Noel Babu reply round 3).
+#
+# Noel asked for end-to-end UX evidence — not just the Admin NHI panel
+# screenshots. Two new recordings provide that:
+#   1. Seven .webm patient-triage recordings — patient-facing UX of the
+#      demographic $match + NHI confirmation flow.
+#   2. One .mov provider chart recording — provider-facing UX showing the
+#      deceased banner, drift banner, and clean chart render.
+#
+# Docx cannot embed playable video. We embed a hi-res still frame per scenario
+# so the reviewer sees what the video shows, and reference the attached video
+# file by name for the full recording.
+# ---------------------------------------------------------------------------
+
+VIDEO_FRAMES_DIR = HOME / 'Downloads' / 'nhi-shots' / 'video-frames'
+TRIAGE_VIDEOS_DIR = HOME / 'Downloads' / 'nhi-shots' / 'videos'
+PROVIDER_VIDEO_PATH = HOME / 'Downloads' / 'Provider View Video NHI.mov'
+
+# One row per triage scenario. (scenario_id, video_file, duration_s,
+# end_frame, caption)
+TRIAGE_VIDEO_ROWS = [
+    ('NHI-Match-1 (patient triage)',
+     'triage-match-1.webm', 67,
+     'triage-match-1-03-end.png',
+     'Patient triage — demographic $match for Noah Owen DOB 1949-10-30. End frame shows the NHI confirmation bubble returned to the patient after HNZ returned a single certain match (ZAT4626). The patient only typed name + DOB; the NHI was surfaced server-side via POST /Patient/$match onlyCertainMatches=true.'),
+    ('NHI-Match-2 (patient triage)',
+     'triage-match-2.webm', 16,
+     'triage-match-2-03-end.png',
+     'Patient triage — demographic $match for Summer Barbara MacKenzie with no DOB supplied. HNZ returns 422 "Date of Birth is required"; the triage flow surfaces this cleanly and asks the patient to enter their DOB before retrying.'),
+    ('NHI-Match-3 (patient triage)',
+     'triage-match-3.webm', 66,
+     'triage-match-3-03-end.png',
+     'Patient triage — demographic $match for Compliance Thebook, F, DOB 2003-07-03. HNZ returns a 9-entry Bundle (none a certain match); the triage flow does NOT auto-confirm and falls back to asking the patient to enter their NHI manually. Confirms the "certain match only" patient-safe default.'),
+    ('NHI-Match-Error-1 (patient triage)',
+     'triage-match-err-1.webm', 14,
+     'triage-match-err-1-03-end.png',
+     'Patient triage — client halts the $match call when the patient provided a given name but no family name and no DOB. The client-side validator (api/_nhi.js Mod-11 + minimum-fields check) prevents an underspecified call from reaching HNZ; the user is prompted for the missing field.'),
+    ('NHI-Match-Error-2 (patient triage)',
+     'triage-match-err-2.webm', 16,
+     'triage-match-err-2-03-end.png',
+     'Patient triage — client halts when the patient left both given and family name blank but entered a DOB. Same guard as Match-Error-1; the triage flow asks for a name before retrying.'),
+    ('NHI-Validate-1 (patient triage)',
+     'triage-validate-1.webm', 68,
+     'triage-validate-1-03-end.png',
+     'Patient triage — $match onlyCertainMatches=true for Jamie Maraka 1977-08-25. HNZ returns NHI ZJS7596 as a certain match; the patient sees a confirmation bubble with the HNZ-returned name/DOB and the matched NHI, then taps Confirm to proceed.'),
+    ('NHI-Validate-3 (patient triage)',
+     'triage-validate-3.webm', 68,
+     'triage-validate-3-03-end.png',
+     'Patient triage — $match onlyCertainMatches=true for Jaime Jones 1979-06-10. HNZ returns an empty Bundle (no certain match); the triage flow does NOT auto-confirm and asks the patient to enter their NHI manually. Negative-outcome handled without an error state.'),
+]
+
+# One row per provider-video moment. (section_title, frame_file, caption)
+# Expanded 2026-12-06 to cover every chartable GET scenario in the provider
+# video. GET-5 (ZAT2518 dormant) is NOT chartable — the dormant NHI redirects
+# to live ZAT2496 before a chart can render, so the admin NHI Lookup
+# screenshot (SCENARIO_SCREENSHOTS['NHI-GET-5']) is the only evidence surface
+# for that scenario. GET-Negative and GET-Malformed are also not chartable
+# because no patient resource is returned.
+PROVIDER_VIDEO_MOMENTS = [
+    ('Provider queue — 14 NHI compliance personas',
+     'provider-10s.png',
+     'Provider queue in sandbox (is_practice=true), rendered in Dr Patrick Herling\'s clinician view. All 14 NHI compliance seed consults visible in one scroll, including the maximum-length-name row (ZBE4905) which previously blew out the row width. Chief-complaint column tags each row with its NHI for at-a-glance verification.'),
+    ('Provider chart — NHI-GET-1 (ZJS7596 Jamie Susan Maraka)',
+     'provider-get1-jamie-maraka-13s.png',
+     'Provider chart view for Jamie Susan Maraka (NHI ZJS7596, DOB 25 Aug 1977). Clean Māori-name render; no banner because HNZ demographics match the local record. Baseline positive GET scenario.'),
+    ('Provider chart — NHI-GET-2 (ZAT2348 Laura Rose Martin, deceased)',
+     'provider-get2-laura-martin-deceased-165s.png',
+     'Provider chart view for Laura Rose Martin (NHI ZAT2348). Red banner: "Patient marked deceased in NHI · Date of death: 2016-10-18 · Prescribing and referrals are disabled on this consult · Verified against HNZ NHI at 6/12/2026, 12:25:16 pm". Second deceased-persona example — confirms the banner is driven by HNZ-returned deceasedDateTime, not by a specific persona.'),
+    ('Provider chart — NHI-GET-3 (ZAT2364 LEVI SANDS JOHN, drift)',
+     'provider-get3-levisands-drift-110s.png',
+     'Provider chart view for LEVI SANDS JOHN (local), NHI ZAT2364. Amber banner: "Demographics differ from HNZ NHI record · Fields that disagree: name · HNZ holds: Levi sands Robin, DOB 1995-02-26". Drift banner forces identity confirmation before any clinical action.'),
+    ('Provider chart — NHI-GET-4 (ZAT2496 John Yossarian, deceased)',
+     'provider-get4-yossarian-deceased-45s.png',
+     'Provider chart view for John Yossarian (NHI ZAT2496). Red banner: "Patient marked deceased in NHI · Date of death: 1976-10 · Prescribing and referrals are disabled on this consult · Verified against HNZ NHI at 6/12/2026, 12:23:17 pm". Partial-DOB persona (HNZ returns year only: 1914). The nhiCheck.deceased gate blocks prescribing and radiology referrals downstream (task #620 shipped).'),
+    ('Provider chart — NHI-GET-6 (ZBE4905 maximum-length name)',
+     'provider-get6-maxlength-27s.png',
+     'Provider chart view for the maximum-length-name persona (NHI ZBE4905). "GivenVeryVeryLongLongLongnamewithtoomanycharacters MiddleVeryLong... Surname..." wraps across the chart header cleanly without blowing out the layout. Fix for row-width overflow shipped alongside the admin-panel fix for the same persona.'),
+    ('Provider chart — NHI-GET-7 (ZUA48EH new 7-char format)',
+     'provider-get7-brady-7char-205s.png',
+     'Provider chart view for THOMAS JAMES TEST BRADY (local), NHI ZUA48EH (new 7-char extended format). Clean chart render with no banner because HNZ demographics match the local record. Confirms format-agnostic rendering: the same chart code path handles both legacy and new NHI formats.'),
+    ('Provider chart — NHI-GET-8 (ZCX7065 Joseph Allen)',
+     'provider-get8-joseph-allen-zcx7065-128s.png',
+     'Provider chart view for Joseph Allen (local), NHI ZCX7065 (DOB 1 Apr 1950). Drift-persona NHI; chart renders cleanly here because local-row demographics happened to match the HNZ response when this frame was captured — the banner only fires when a divergence is detected.'),
+    ('Provider chart — NHI-GET-9 (ZJM9567 Francis MULTIPLEADDRESS)',
+     'provider-get9-francis-multiaddress-186s.png',
+     'Provider chart view for FRANCIS MULTIPLEADDRESS (NHI ZJM9567, DOB 12 Dec 1982). HNZ returns multiple address resources (physical + postal); the shaper exposes every non-"old" Address rather than only address[0]. Clean render with no banner.'),
+    ('Provider chart — NHI-GET-10a (ZAU8023 surname-only, "— Magi")',
+     'provider-get10a-magi-70s.png',
+     'Provider chart view for a surname-only persona (local family name only, no given name), NHI ZAU8023. Chart header renders the "em-dash + surname" pattern used when the given-name block is empty; no crash or layout break.'),
+    ('Provider chart — NHI-GET-10b (ZAV8657 surname-only, "— Cambridge")',
+     'provider-get10b-cambridge-150s.png',
+     'Provider chart view for the second surname-only persona, NHI ZAV8657 (DOB 12 Apr 1960). Identical handling to GET-10a — confirms the surname-only path is persona-agnostic.'),
+    ('Provider chart — NHI-GET-10c (ZHS7524 multi-given name, drift)',
+     'provider-get10c-willson-drift-90s.png',
+     'Provider chart view for Elizabeth Margarety Willson (local), NHI ZHS7524. Amber banner: "Demographics differ from HNZ NHI record · Fields that disagree: name · HNZ holds: ELIZABETH MARGARET WILLIS, DOB 2002-06-15 · Confirm identity with the patient before proceeding with prescribing or referrals". Multi-given-name persona AND drift case in a single frame.'),
+]
+
 # Which scenario id gets which screenshot key + caption. All 22 mandatory
 # scenarios in the evidence JSON are covered. Captions reflect the admin NHI
 # Lookup clinician-view post-fix (IN-3589 Noel Babu 2026-10-26 rework):
@@ -214,6 +312,150 @@ def _embed_bounded(paragraph, img_path, max_w_in=6.2, max_h_in=8.5):
     else:
         # height-constrained
         paragraph.add_run().add_picture(str(img_path), height=Inches(max_h_in))
+
+
+def add_video_frame(doc, frame_file, caption, max_w_in=6.2):
+    """Embed one still frame from a video with an italic caption below."""
+    frame_path = VIDEO_FRAMES_DIR / frame_file
+    if frame_path.exists():
+        p_img = doc.add_paragraph()
+        _embed_bounded(p_img, frame_path, max_w_in=max_w_in, max_h_in=5.5)
+    else:
+        p_miss = doc.add_paragraph()
+        m = p_miss.add_run(f'[FRAME MISSING — {frame_file}. Re-run ffmpeg extraction.]')
+        m.italic = True
+        m.font.color.rgb = RED
+    p_cap = doc.add_paragraph()
+    r_c = p_cap.add_run(f'Fig: {caption}')
+    r_c.italic = True
+    r_c.font.color.rgb = GREY
+
+
+def add_triage_video_section(doc):
+    """Section 2 — patient-triage video evidence (7 scenarios)."""
+    add_heading(doc, 'Patient Triage Video Evidence', level=1)
+    add_para(doc, (
+        'Seven .webm screen recordings capture the patient-facing UX for every '
+        '$match and $validate scenario listed above. Each video runs the patient '
+        'through the full intake flow on the sandbox instance, exercises the '
+        'live NHI call against HNZ UAT, and shows the result bubble returned to '
+        'the patient. Each still frame below is extracted from the end of the '
+        'corresponding recording so the reviewer sees the moment the NHI result '
+        'is surfaced to the patient. Full recordings are attached as separate '
+        '.webm files in the submission pack.'
+    ))
+    add_para(doc, (
+        'Playback: .webm plays natively in Chrome / Edge / Firefox. If the '
+        'reviewer uses Safari or an older Windows build that has no .webm codec, '
+        'open the file in Chrome or convert via `ffmpeg -i <file>.webm <file>.mp4`.'
+    ), italic=True)
+    doc.add_paragraph()
+    for scenario_id, video_file, duration_s, end_frame, caption in TRIAGE_VIDEO_ROWS:
+        p_hdr = doc.add_paragraph()
+        r = p_hdr.add_run(f'{scenario_id}')
+        r.bold = True
+        r.font.size = Pt(11)
+        r.font.color.rgb = TEAL
+        p_meta = doc.add_paragraph()
+        r_m = p_meta.add_run(
+            f'Attached video: {video_file}  ·  duration {duration_s}s  ·  '
+            f'full path on tester machine: ~/Downloads/nhi-shots/videos/{video_file}'
+        )
+        r_m.font.size = Pt(9)
+        r_m.font.color.rgb = GREY
+        add_video_frame(doc, end_frame, caption)
+        doc.add_paragraph()
+
+
+def add_provider_video_section(doc):
+    """Section 3 — provider-chart video evidence (one .mov, 5 still moments)."""
+    add_heading(doc, 'Provider Chart Video Evidence', level=1)
+    add_para(doc, (
+        'A single 3m38s .mov screen recording captures the provider-facing UX '
+        'for the same 14 NHI compliance personas in Dr Patrick Herling\'s '
+        'clinician view. The recording demonstrates: (a) the queue render with '
+        'all 14 personas including the maximum-length-name row, (b) the deceased '
+        'banner that fires when HNZ returns a deceasedDateTime, (c) the amber '
+        'drift banner that fires when HNZ demographics differ from the local '
+        'patient record, and (d) a clean chart render for a new-format 7-char '
+        'NHI. Five still frames below mark the key moments; the full recording '
+        'is attached as a separate .mov file in the submission pack.'
+    ))
+    add_para(doc, (
+        f'Playback: .mov opens in QuickTime (macOS default) or VLC (Windows / '
+        f'Linux). Full path on tester machine: ~/Downloads/Provider View Video NHI.mov.'
+    ), italic=True)
+    doc.add_paragraph()
+    for title, frame_file, caption in PROVIDER_VIDEO_MOMENTS:
+        p_hdr = doc.add_paragraph()
+        r = p_hdr.add_run(title)
+        r.bold = True
+        r.font.size = Pt(11)
+        r.font.color.rgb = TEAL
+        add_video_frame(doc, frame_file, caption)
+        doc.add_paragraph()
+
+
+def add_supporting_evidence_section(doc):
+    """Section 4 — supporting evidence (ToU gate reused from General-2,
+    audit log, Mod-11 rejection, 429 retry).
+
+    The ToU gate screenshot already lives in SCREENSHOT_PATHS['nhi-tou-triage']
+    and is embedded under General-2 above. The other three supporting captures
+    (audit log row, Mod-11 client-side rejection, 429 retry log) are optional
+    strengtheners — if the capture file is present we embed it; if not we
+    render an inline instruction block so Patrick (or the next reviewer pass)
+    knows exactly what to capture.
+    """
+    add_heading(doc, 'Supporting Evidence', level=1)
+    add_para(doc, (
+        'Optional strengtheners referenced in the Security and General answers '
+        'above. These are not scenario-level evidence; they demonstrate the '
+        'supporting controls that make the per-scenario answers trustworthy.'
+    ))
+    doc.add_paragraph()
+
+    items = [
+        ('4.1 Audit log row for an outbound NHI call',
+         HOME / 'Downloads' / 'nhi-audit-log-row.png',
+         'Screenshot of the `audit_logs` table (or Admin → Audit panel) showing a single NHI query row: provider_id, consultation_id, action (nhi_query.get / nhi_query.match / nhi_query.validate), x_correlation_id, userid header value, HTTP status, duration_ms, timestamp. Confirms Security-2/3 per-end-user traceability is actually written to the audit store, not just computed at request time.',
+         'SQL to run (Supabase prod, read-only):\n  SELECT id, created_at, provider_id, consultation_id, action, metadata->>\'x_correlation_id\' AS corr_id, metadata->>\'userid\' AS userid, metadata->>\'status\' AS status, metadata->>\'duration_ms\' AS ms FROM audit_logs WHERE action LIKE \'nhi_query.%\' ORDER BY created_at DESC LIMIT 5;\nScreenshot the result rows, save as ~/Downloads/nhi-audit-log-row.png.'),
+        ('4.2 Mod-11 check-digit rejection (client-side validator)',
+         HOME / 'Downloads' / 'nhi-mod11-rejection.png',
+         'Screenshot of the Admin → NHI Lookup panel rejecting a syntactically-valid-but-invalid NHI (e.g. ABC1234 with a wrong Mod-11 check digit) before any outbound call is made. Confirms task #385 Mod-11 validator is live on the client and prevents malformed NHIs from reaching HNZ.',
+         'Open Admin → NHI Lookup on prod, type `ABC1234` (or any string with bad check digit) into the GET field, press Lookup. The panel rejects at the client without issuing a network call. Screenshot the rejection message, save as ~/Downloads/nhi-mod11-rejection.png.'),
+        ('4.3 HTTP 429 retry with exponential backoff',
+         HOME / 'Downloads' / 'nhi-429-retry.png',
+         'Screenshot of a Vercel function log entry showing `rate_limit_retries>=1` and `rate_limit_backoff_ms` on an NHI call that hit HNZ throttling. Confirms General-1 answer: the retry loop in api/_nhi.js fhirCall() is wired and firing in real traffic.',
+         'In Vercel dashboard → Logs, filter for function=_nhi.js and grep for "rate_limit_retries". Screenshot a row where retries > 0. If no 429 has occurred in prod yet, fire ~30 rapid /api/nhi?action=get calls from a dev console to induce the throttle, then capture the log. Save as ~/Downloads/nhi-429-retry.png.'),
+    ]
+    for title, img_path, fig_caption, capture_instructions in items:
+        p_hdr = doc.add_paragraph()
+        r = p_hdr.add_run(title)
+        r.bold = True
+        r.font.size = Pt(11)
+        r.font.color.rgb = TEAL
+        if img_path.exists():
+            p_img = doc.add_paragraph()
+            _embed_bounded(p_img, img_path, max_w_in=6.2, max_h_in=5.5)
+            p_cap = doc.add_paragraph()
+            r_c = p_cap.add_run(f'Fig: {fig_caption}')
+            r_c.italic = True
+            r_c.font.color.rgb = GREY
+        else:
+            p_miss = doc.add_paragraph()
+            m = p_miss.add_run(f'[SUPPORTING EVIDENCE PENDING — see capture instructions below]')
+            m.italic = True
+            m.font.color.rgb = RED
+            p_desc = doc.add_paragraph()
+            r_d = p_desc.add_run(f'What this shows: {fig_caption}')
+            r_d.italic = True
+            r_d.font.color.rgb = GREY
+            p_inst = doc.add_paragraph()
+            r_i = p_inst.add_run(f'How to capture: {capture_instructions}')
+            r_i.italic = True
+            r_i.font.color.rgb = GREY
+        doc.add_paragraph()
 
 
 def add_scenario_row(table, scenario, screenshots=None):
@@ -705,6 +947,15 @@ def build(evidence: dict, out_path: Path) -> None:
             set_col_widths(t, [7.0])
             add_scenario_row(t, sc, screenshots=SCENARIO_SCREENSHOTS.get(ref))
             doc.add_paragraph()  # spacer
+
+    # ── Patient triage video evidence (added for IN-3589 round 3) ─────────
+    add_triage_video_section(doc)
+
+    # ── Provider chart video evidence (added for IN-3589 round 3) ─────────
+    add_provider_video_section(doc)
+
+    # ── Supporting evidence (added for IN-3589 round 3) ───────────────────
+    add_supporting_evidence_section(doc)
 
     # ── Extra Tests §4.3.3 (Optional) ─────────────────────────────────────
     add_heading(doc, 'Extra Tests — New NHI number format (§4.3.3, all Optional)', level=1)
