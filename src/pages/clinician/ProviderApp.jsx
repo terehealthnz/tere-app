@@ -490,7 +490,12 @@ function TasksTab({ setTasksBadge, navigate }) {
 // ── Queue tab ─────────────────────────────────────────────────────────────────
 
 const TH = { fontSize:'.6875rem', fontWeight:700, color:'#374151', padding:'.625rem .75rem', textAlign:'left', whiteSpace:'nowrap', background:'#F9FAFB', borderBottom:'1px solid #E2E8F0' }
-const TD = { padding:'.75rem .75rem', verticalAlign:'middle' }
+// minWidth: 0 forces grid cells to honour their track budget (1.5fr etc).
+// Without it CSS grid defaults to min-width: auto which equals the intrinsic
+// min-width of the content; an unbroken long string (HNZ test persona
+// ZBE4905 "GivenVeryVeryLong...Surname") then expands past the track and
+// pushes the other columns off-screen. 2026-12-03.
+const TD = { padding:'.75rem .75rem', verticalAlign:'middle', minWidth: 0 }
 
 // Live-updating presence pill for the queue card. Reads in_waiting_room_at
 // and last_seen_at straight off the consult row and re-renders every 15s so

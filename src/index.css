@@ -283,3 +283,20 @@ body.a11y-high-contrast {
 body.a11y-high-contrast a { text-decoration: underline; }
 body.a11y-high-contrast ::selection { background: #000; color: #fff; }
 
+
+/* Landing hero: two-column grid on desktop (text + phone frame). Below
+   900px drops to single column so the phone stacks below the copy on
+   mobile rather than squishing both. 2026-12-06. */
+@media (max-width: 900px) {
+  .landing-hero-grid {
+    grid-template-columns: 1fr !important;
+    text-align: center;
+    gap: 2.5rem !important;
+  }
+  .landing-hero-grid > div:first-child {
+    text-align: center !important;
+  }
+  .landing-hero-grid > div:first-child > div:nth-child(3) {
+    justify-content: center;
+  }
+}

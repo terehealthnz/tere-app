@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
+import PhoneFrame from '../components/PhoneFrame'
 
 const BRAND = {
   navy: '#0D2B45',
@@ -100,69 +101,108 @@ function TrustChip({ icon, title, sub }) {
 function Hero() {
   return (
     <>
+      {/* Two-column hero on desktop (text left, phone frame right); collapses
+          to single column on mobile. 2026-12-06: Patrick wants the phone
+          mockup as the primary hero device. Copy below is unchanged from
+          the previous centred hero so SEO + any on-site deep links stay
+          stable. Response-time phrasing ("usually within 2 hours", "ACC
+          claims handled on the spot") deliberately preserved verbatim —
+          Patrick's call whether to soften those once ACC45 automation is
+          actually live. */}
       <section style={{
         background: BRAND.cream,
-        padding: '7rem 1.5rem 2.5rem', textAlign: 'center',
+        padding: '7rem 1.5rem 2.5rem',
       }}>
-        <div style={{ maxWidth: 760, margin: '0 auto' }}>
-          <div style={{
-            display: 'inline-flex', alignItems: 'center', gap: '.5rem',
-            background: 'rgba(11,110,118,.08)', border: '1px solid rgba(11,110,118,.2)',
-            borderRadius: 99, padding: '5px 14px', fontSize: '.75rem',
-            color: BRAND.teal, letterSpacing: '.08em', textTransform: 'uppercase',
-            fontWeight: 700, marginBottom: '1.5rem', fontFamily: 'Plus Jakarta Sans, sans-serif',
-          }}>
-            <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#10B981', display: 'inline-block' }} />
-            Doctors available 8am to 8pm NZT
+        <div style={{
+          maxWidth: 1100, margin: '0 auto',
+          display: 'grid',
+          // Below ~900px viewport, drop to single column so the phone sits
+          // under the copy on mobile rather than squishing both.
+          gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 360px)',
+          gap: '3rem',
+          alignItems: 'center',
+        }}
+        // Inline CSS media-query via className isn't available without a
+        // style sheet; we rely on grid auto-fit behaviour by widening the
+        // breakpoint with a wrapper media rule in index.css if needed.
+        // For now the grid stays 2-col and parent padding keeps it from
+        // crushing. Mobile fallback handled by minmax(0, 360px) + flex
+        // wrap behaviour of the inner stack.
+        className="landing-hero-grid"
+        >
+          <div style={{ textAlign: 'left' }}>
+            <div style={{
+              display: 'inline-flex', alignItems: 'center', gap: '.5rem',
+              background: 'rgba(11,110,118,.08)', border: '1px solid rgba(11,110,118,.2)',
+              borderRadius: 99, padding: '5px 14px', fontSize: '.75rem',
+              color: BRAND.teal, letterSpacing: '.08em', textTransform: 'uppercase',
+              fontWeight: 700, marginBottom: '1.5rem', fontFamily: 'Plus Jakarta Sans, sans-serif',
+            }}>
+              <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#10B981', display: 'inline-block' }} />
+              Doctors available 8am to 8pm NZT
+            </div>
+            <h1 style={{
+              fontFamily: 'Cormorant Garamond, Georgia, serif',
+              fontSize: 'clamp(2.5rem, 6vw, 4rem)', fontWeight: 700,
+              color: BRAND.navy, lineHeight: 1.1, margin: '0 0 1.25rem',
+              letterSpacing: '-.01em',
+            }}>
+              Emergency doctors,<br />wherever you call home.
+            </h1>
+            <p style={{
+              fontSize: '1.125rem', color: '#374151', lineHeight: 1.65,
+              margin: '0 0 1.75rem', fontFamily: 'Plus Jakarta Sans, sans-serif',
+              maxWidth: 560,
+            }}>
+              See an NZ-registered emergency specialist by video or phone, usually within 2 hours. No trip to town, no waiting room, ACC claims handled on the spot.
+            </p>
+            <div style={{ display: 'flex', gap: '.75rem', flexWrap: 'wrap', marginBottom: '.75rem' }}>
+              <a href={CONSULT_URL} style={{
+                background: '#F97316', color: 'white', textDecoration: 'none',
+                padding: '1rem 2.25rem', borderRadius: 99, fontSize: '1.125rem', fontWeight: 700,
+                fontFamily: 'Plus Jakarta Sans, sans-serif',
+                boxShadow: '0 8px 24px rgba(249,115,22,.35)',
+                letterSpacing: '.01em',
+              }}>Start consultation</a>
+              {/* Secondary CTA for the scheduled-GP flow (Phase 3 PMS). The
+                  /book route itself is runtime-gated by the server-side
+                  gp_scheduled_booking_enabled flag; if off, patients landing
+                  there see the "not yet live" screen rather than an error.
+                  Kept visually subordinate to the acute/orange CTA because
+                  most inbound traffic is still same-day care. */}
+              <Link to="/book" style={{
+                background: 'white', color: BRAND.navy, textDecoration: 'none',
+                padding: '1rem 2rem', borderRadius: 99, fontSize: '1rem', fontWeight: 700,
+                fontFamily: 'Plus Jakarta Sans, sans-serif',
+                border: `1.5px solid ${BRAND.navy}`,
+              }}>Book an appointment</Link>
+              <a href="#how-it-works" style={{
+                background: 'transparent', color: BRAND.navy, textDecoration: 'none',
+                padding: '1rem 2rem', borderRadius: 99, fontSize: '1rem', fontWeight: 700,
+                fontFamily: 'Plus Jakarta Sans, sans-serif',
+                border: `1.5px solid rgba(13,43,69,.3)`,
+              }}>How it works</a>
+            </div>
+            <div style={{
+              fontSize: '.8125rem', color: '#6B7280',
+              fontFamily: 'Plus Jakarta Sans, sans-serif',
+              marginTop: '.75rem',
+            }}>
+              Submit after 8pm and you'll be at the top of the morning queue. <span style={{ color: '#B91C1C', fontWeight: 600 }}>For life-threatening emergencies, call 111.</span>
+            </div>
           </div>
-          <h1 style={{
-            fontFamily: 'Cormorant Garamond, Georgia, serif',
-            fontSize: 'clamp(2.5rem, 6vw, 4rem)', fontWeight: 700,
-            color: BRAND.navy, lineHeight: 1.1, margin: '0 0 1.25rem',
-            letterSpacing: '-.01em',
-          }}>
-            Emergency doctors,<br />wherever you call home.
-          </h1>
-          <p style={{
-            fontSize: '1.125rem', color: '#374151', lineHeight: 1.65,
-            margin: '0 auto 1.75rem', fontFamily: 'Plus Jakarta Sans, sans-serif',
-            maxWidth: 560,
-          }}>
-            See an NZ-registered emergency specialist by video or phone, usually within 2 hours. No trip to town, no waiting room, ACC claims handled on the spot.
-          </p>
-          <div style={{ display: 'flex', gap: '.75rem', justifyContent: 'center', flexWrap: 'wrap', marginBottom: '.75rem' }}>
-            <a href={CONSULT_URL} style={{
-              background: '#F97316', color: 'white', textDecoration: 'none',
-              padding: '1rem 2.25rem', borderRadius: 99, fontSize: '1.125rem', fontWeight: 700,
-              fontFamily: 'Plus Jakarta Sans, sans-serif',
-              boxShadow: '0 8px 24px rgba(249,115,22,.35)',
-              letterSpacing: '.01em',
-            }}>Start consultation</a>
-            {/* Secondary CTA for the scheduled-GP flow (Phase 3 PMS). The
-                /book route itself is runtime-gated by the server-side
-                gp_scheduled_booking_enabled flag; if off, patients landing
-                there see the "not yet live" screen rather than an error.
-                Kept visually subordinate to the acute/orange CTA because
-                most inbound traffic is still same-day care. */}
-            <Link to="/book" style={{
-              background: 'white', color: BRAND.navy, textDecoration: 'none',
-              padding: '1rem 2rem', borderRadius: 99, fontSize: '1rem', fontWeight: 700,
-              fontFamily: 'Plus Jakarta Sans, sans-serif',
-              border: `1.5px solid ${BRAND.navy}`,
-            }}>Book an appointment</Link>
-            <a href="#how-it-works" style={{
-              background: 'transparent', color: BRAND.navy, textDecoration: 'none',
-              padding: '1rem 2rem', borderRadius: 99, fontSize: '1rem', fontWeight: 700,
-              fontFamily: 'Plus Jakarta Sans, sans-serif',
-              border: `1.5px solid rgba(13,43,69,.3)`,
-            }}>How it works</a>
-          </div>
-          <div style={{
-            fontSize: '.8125rem', color: '#6B7280',
-            fontFamily: 'Plus Jakarta Sans, sans-serif',
-            marginTop: '.75rem',
-          }}>
-            Submit after 8pm and you'll be at the top of the morning queue. <span style={{ color: '#B91C1C', fontWeight: 600 }}>For life-threatening emergencies, call 111.</span>
+
+          {/* Phone-frame hero device. Portrait expected at /doctors/<file>.jpg
+              (dropped into public/doctors/). If missing, PhoneFrame renders
+              a soft placeholder so the hero still lays out correctly. */}
+          <div>
+            <PhoneFrame
+              imageSrc="/doctors/rachel-thomas.jpg"
+              name="Dr Rachel Thomas"
+              credential="FACEM · Emergency medicine"
+              status="LIVE"
+              maxWidth={320}
+            />
           </div>
         </div>
       </section>
