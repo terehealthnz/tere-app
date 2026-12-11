@@ -6781,6 +6781,7 @@ function EmployersPanel({ orgTypeFilter } = {}) {
       org_type: emp.org_type || 'employer',
       has_password: !!emp.access_password_hash,
       access_password: '',  // plaintext stays blank; admin types new value to rotate
+      password_gated: !!emp.access_password_hash,  // tracks the toggle; unchecking clears the hash on save
     })
   }
 
@@ -6799,11 +6800,20 @@ function EmployersPanel({ orgTypeFilter } = {}) {
       usage_cap_month: editEmp.usage_cap_month === '' ? null : parseInt(editEmp.usage_cap_month, 10),
       notes: editEmp.notes.trim() || null,
     }
-    // ARC password rotation: only include access_password if admin typed a new
-    // value. Server bcrypts it and stores on access_password_hash. Empty
-    // string = "keep the current password", no field sent.
-    if (editEmp.org_type === 'aged_care' && editEmp.access_password && editEmp.access_password.trim()) {
-      patch.access_password = editEmp.access_password.trim()
+    // ARC password handling. Three cases for aged_care:
+    //  1. Toggle ON + new value typed → rotate hash (server bcrypts).
+    //  2. Toggle ON + no new value → keep existing hash untouched (no field sent).
+    //  3. Toggle OFF → clear the hash via clear_access_password (server nulls it).
+    if (editEmp.org_type === 'aged_care') {
+      if (!editEmp.password_gated) {
+        patch.clear_access_password = true
+      } else if (editEmp.access_password && editEmp.access_password.trim()) {
+        patch.access_password = editEmp.access_password.trim()
+      } else if (!editEmp.has_password) {
+        setEditSaving(false)
+        setEditError('Password gating is on but no password set. Type a password or untick the toggle.')
+        return
+      }
     }
     try {
       await updateEmployer(editEmp.id, patch)
@@ -6906,20 +6916,36 @@ function EmployersPanel({ orgTypeFilter } = {}) {
               </div>
               {editEmp.org_type === 'aged_care' && (
                 <div style={{ background: '#F0F9FA', border: '1px solid #D4EEF0', borderRadius: 6, padding: '10px 12px' }}>
-                  <label style={{ fontSize: '.75rem', color: '#0B6E76', display: 'block', marginBottom: 4, fontWeight: 700 }}>
-                    🔐 Facility access password {editEmp.has_password ? '· currently set' : '· NOT SET'}
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', marginBottom: editEmp.password_gated ? 10 : 0 }}>
+                    <input
+                      type="checkbox"
+                      checked={!!editEmp.password_gated}
+                      onChange={e => setEditEmp(x => ({ ...x, password_gated: e.target.checked }))}
+                      style={{ cursor: 'pointer' }}
+                    />
+                    <span style={{ fontSize: '.8125rem', color: '#0B6E76', fontWeight: 700 }}>
+                      🔐 Password gated {editEmp.password_gated ? (editEmp.has_password ? '· currently set' : '· not set yet') : '· OPEN ACCESS'}
+                    </span>
                   </label>
-                  <input
-                    style={inp}
-                    type="text"
-                    autoComplete="off"
-                    value={editEmp.access_password}
-                    onChange={e => setEditEmp(x => ({ ...x, access_password: e.target.value }))}
-                    placeholder={editEmp.has_password ? 'Leave blank to keep current password' : 'Set initial password (min 4 chars)'}
-                  />
-                  <div style={{ fontSize: '.6875rem', color: '#6B7280', marginTop: 4, lineHeight: 1.4 }}>
-                    Shared password nurses enter at terehealth.co.nz/arc/{editEmp.slug || '[slug]'}. Only the hash is stored; type a new value to rotate. Leaves current password untouched if left blank.
-                  </div>
+                  {editEmp.password_gated ? (
+                    <>
+                      <input
+                        style={inp}
+                        type="text"
+                        autoComplete="off"
+                        value={editEmp.access_password}
+                        onChange={e => setEditEmp(x => ({ ...x, access_password: e.target.value }))}
+                        placeholder={editEmp.has_password ? 'Leave blank to keep current password' : 'Set initial password (min 4 chars)'}
+                      />
+                      <div style={{ fontSize: '.6875rem', color: '#6B7280', marginTop: 4, lineHeight: 1.4 }}>
+                        Shared password nurses enter at terehealth.co.nz/arc/{editEmp.slug || '[slug]'}. Only the hash is stored; type a new value to rotate. Leaves current password untouched if left blank.
+                      </div>
+                    </>
+                  ) : (
+                    <div style={{ fontSize: '.6875rem', color: '#6B7280', marginTop: 4, lineHeight: 1.4 }}>
+                      Open access at terehealth.co.nz/arc/{editEmp.slug || '[slug]'}. Anyone with the URL can start a consult. {editEmp.has_password && <strong style={{ color: '#B45309' }}>Saving will clear the current password.</strong>}
+                    </div>
+                  )}
                 </div>
               )}
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '.625rem' }}>

@@ -204,6 +204,24 @@ export default async function handler(req, res) {
       patch.access_password_hash = bcrypt.hashSync(String(raw.access_password).toLowerCase(), 10)
     }
 
+    // Explicit clear: admin ticked off "Password gated" in the edit modal.
+    // Nulls the hash so /arc/[slug] goes straight to the intake flow. Only
+    // valid for aged_care rows; reject for other org_types to avoid silent
+    // no-ops. Mutually exclusive with access_password (setting a new value
+    // and clearing it in the same request makes no sense).
+    if (raw.clear_access_password === true) {
+      if (typeof raw.access_password === 'string' && raw.access_password.length > 0) {
+        return res.status(400).json({ error: 'Cannot set a new password and clear it in the same request' })
+      }
+      const { data: existing2, error: lookupErr2 } = await supabase
+        .from('employers').select('org_type').eq('id', id).maybeSingle()
+      if (lookupErr2 || !existing2) return res.status(404).json({ error: 'Employer not found' })
+      if (existing2.org_type !== 'aged_care') {
+        return res.status(400).json({ error: 'Password clearing only applies to ARC facilities (aged_care org_type)' })
+      }
+      patch.access_password_hash = null
+    }
+
     if (Object.keys(patch).length === 0) {
       return res.status(400).json({ error: 'No allowed columns in patch' })
     }
