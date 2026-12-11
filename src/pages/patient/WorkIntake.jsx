@@ -102,19 +102,19 @@ export default function WorkIntake() {
     goToTere: 'Go to Tere Health',
     yourDetails: 'Your details',
     detailsHelp: 'Name and date of birth verify you are on the {company} team list. Your consult is covered.',
-    firstName: 'First name',
-    lastName: 'Last name',
-    dob: 'Date of birth',
+    firstName: 'First name (required)',
+    lastName: 'Last name (required)',
+    dob: 'Date of birth (required)',
     checkingTeamList: 'Checking the team list…',
     matched: '✓ Found on the {company} team list. Some details below have been pre-filled from your HR record — check they\'re right and edit anything that\'s changed.',
-    phoneLabel: 'Phone (for provider callback)',
+    phoneLabel: 'Phone (required, for provider callback)',
     phonePlaceholder: '02x xxx xxxx',
-    emailLabel: 'Email (for consult summary)',
+    emailLabel: 'Email (required, for consult summary)',
     emailPlaceholder: 'you@example.com',
     addressLabel: 'Home address (optional)',
     addressPlaceholder: 'Street, suburb, town',
     nhiLabel: 'NHI (optional — we can look it up if you don\'t know it)',
-    problemLabel: 'What is the problem?',
+    problemLabel: 'What is the problem? (required)',
     problemPlaceholder: 'Briefly describe what happened or how you are feeling. The doctor will ask more when they call.',
     consentText: 'I consent to a telehealth consultation with a Tere Health clinician. I understand my consult will be shared with {company} only if I later authorise it in writing.',
     joining: 'Joining queue…',
@@ -552,7 +552,7 @@ export default function WorkIntake() {
                 register so the provider has a delivery target for any
                 prescription. Same file + shape as AITriage's picker so
                 provider-side reads are identical. */}
-            <label style={label}>Which pharmacy should we send any prescription to?</label>
+            <label style={label}>Which pharmacy should we send any prescription to? (required)</label>
             {selectedPharmacy ? (
               <div style={{ background: 'rgba(11,110,118,.35)', border: '1px solid rgba(127,196,200,.4)', borderRadius: 8, padding: '.6rem .8rem', marginBottom: '.75rem', display: 'flex', alignItems: 'center', gap: '.6rem' }}>
                 <div style={{ flex: 1, minWidth: 0 }}>

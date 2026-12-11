@@ -155,7 +155,7 @@ export default function BiometricsForm({ onSubmit, onChange, disabled, dark = fa
     <div style={{ padding: '0 0 .5rem' }}>
       {/* Sex */}
       <div style={row}>
-        <div style={label}>Sex</div>
+        <div style={label}>Sex (required)</div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           {SEX_CHOICES.map(c => (
             <button key={c.value} type="button" onClick={() => setSex(c.value)} style={chipBtn(sex === c.value)}>
@@ -168,7 +168,7 @@ export default function BiometricsForm({ onSubmit, onChange, disabled, dark = fa
       {/* Height */}
       <div style={row}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6, gap: 8 }}>
-          <div style={{ ...label, marginBottom: 0 }}>Height</div>
+          <div style={{ ...label, marginBottom: 0 }}>Height (required)</div>
           <div style={{ display: 'flex', gap: 4 }}>
             <button type="button" onClick={() => setHeightUnit('cm')} style={unitToggle(heightUnit === 'cm')}>cm</button>
             <button type="button" onClick={() => setHeightUnit('ftin')} style={unitToggle(heightUnit === 'ftin')}>ft/in</button>
@@ -193,7 +193,7 @@ export default function BiometricsForm({ onSubmit, onChange, disabled, dark = fa
       {/* Weight */}
       <div style={row}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6, gap: 8 }}>
-          <div style={{ ...label, marginBottom: 0 }}>Weight</div>
+          <div style={{ ...label, marginBottom: 0 }}>Weight (required)</div>
           <div style={{ display: 'flex', gap: 4 }}>
             <button type="button" onClick={() => setWeightUnit('kg')} style={unitToggle(weightUnit === 'kg')}>kg</button>
             <button type="button" onClick={() => setWeightUnit('lb')} style={unitToggle(weightUnit === 'lb')}>lb</button>
