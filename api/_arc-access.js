@@ -59,9 +59,55 @@ function isBlocked(ip) {
 }
 
 export default async function handler(req, res) {
-  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
+  if (req.method !== 'POST' && req.method !== 'GET') {
+    return res.status(405).json({ error: 'Method not allowed' })
+  }
 
   const ip = getClientIp(req) || 'unknown'
+
+  // ── GET: lightweight lookup. Returns whether this slug is gated and,
+  // when ungated, the minimum employer metadata needed to boot the intake
+  // flow without a password challenge. Used by ArcEntry.jsx on mount so
+  // facilities that have removed their password (hash set to NULL by admin)
+  // don't dead-end at the password form.
+  if (req.method === 'GET') {
+    const slugG = String(req.query?.slug || '').trim().toLowerCase()
+    if (!SLUG_RE.test(slugG)) return res.status(400).json({ error: 'Invalid slug' })
+
+    const supabaseG = admin()
+    const { data: empG, error: errG } = await supabaseG
+      .from('employers')
+      .select('id, company_name, org_type, is_active, access_password_hash')
+      .eq('slug', slugG)
+      .maybeSingle()
+    if (errG) { console.error('[arc-access GET] lookup failed:', errG); return res.status(500).json({ error: 'Server error' }) }
+    if (!empG || !empG.is_active || empG.org_type !== 'aged_care') {
+      // Uniform 404 to match the POST path and not leak existence.
+      return res.status(404).json({ error: 'Not found' })
+    }
+    const passwordRequired = !!empG.access_password_hash
+    if (passwordRequired) {
+      // Don't leak employer.id when gated; only the facility name (needed
+      // for the sign-in page title) and the gating signal.
+      return res.status(200).json({
+        password_required: true,
+        name: empG.company_name,
+        slug: slugG,
+      })
+    }
+    // Ungated: return the same employer payload the POST success path does
+    // so the frontend can stash session and navigate without a second RTT.
+    return res.status(200).json({
+      password_required: false,
+      employer: {
+        id: empG.id,
+        company_name: empG.company_name,
+        org_type: empG.org_type,
+        slug: slugG,
+      },
+    })
+  }
+
   if (isBlocked(ip)) {
     return res.status(429).json({ error: 'Too many failed attempts. Try again in 15 minutes.' })
   }
@@ -87,8 +133,20 @@ export default async function handler(req, res) {
     return res.status(404).json({ error: 'Not found' })
   }
   if (!employer.access_password_hash) {
-    console.error('[arc-access] aged_care employer has no password hash:', slug)
-    return res.status(500).json({ error: 'Facility not configured for password access' })
+    // Password was cleared by admin. The frontend's GET-on-mount should
+    // have already bypassed the form, so hitting POST here means a stale
+    // tab or a direct API call. Return success so stale tabs recover
+    // gracefully instead of showing a confusing 500. Ignore submitted
+    // password value since there's nothing to compare it against.
+    return res.status(200).json({
+      ok: true,
+      employer: {
+        id: employer.id,
+        company_name: employer.company_name,
+        org_type: employer.org_type,
+        slug,
+      },
+    })
   }
 
   // Case-insensitive password check. We store the bcrypt hash of the

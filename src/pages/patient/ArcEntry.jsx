@@ -34,19 +34,54 @@ export default function ArcEntry() {
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  // Tri-state: 'checking' while we ask the server if the facility is
+  // password-gated; 'gated' shows the password form; 'notfound' shows a
+  // friendly error. Ungated facilities skip the form entirely by stashing
+  // the session and navigating straight to /work/[slug].
+  const [mode, setMode] = useState('checking')
 
   // If a nurse has already authenticated in this browser session for this
   // same slug, skip the gate and go straight to the intake flow. Keeps
   // repeat consults in a single shift painless.
   useEffect(() => {
+    let cancelled = false
     try {
       const raw = sessionStorage.getItem(SS_KEY)
-      if (!raw) return
-      const sess = JSON.parse(raw)
-      if (sess?.slug === slug && sess?.expires_at > Date.now()) {
-        navigate(`/work/${slug}`)
+      if (raw) {
+        const sess = JSON.parse(raw)
+        if (sess?.slug === slug && sess?.expires_at > Date.now()) {
+          navigate(`/work/${slug}`)
+          return () => { cancelled = true }
+        }
       }
     } catch { /* ignore stale session */ }
+    // Ask the server whether this facility still requires a password.
+    // If the admin has cleared the password hash, bypass the form.
+    ;(async () => {
+      try {
+        const r = await apiFetch(`/api/arc-access?slug=${encodeURIComponent(slug)}`)
+        if (cancelled) return
+        if (r.status === 404) { setMode('notfound'); return }
+        const j = await r.json().catch(() => ({}))
+        if (!r.ok) { setMode('gated'); return }
+        if (j?.password_required === false && j?.employer) {
+          sessionStorage.setItem(SS_KEY, JSON.stringify({
+            slug,
+            employer_id: j.employer.id,
+            company_name: j.employer.company_name,
+            org_type: j.employer.org_type,
+            expires_at: Date.now() + 12 * 60 * 60 * 1000,
+          }))
+          navigate(`/work/${slug}`)
+          return
+        }
+        setMode('gated')
+      } catch {
+        // Network error: fall back to showing the password form.
+        if (!cancelled) setMode('gated')
+      }
+    })()
+    return () => { cancelled = true }
   }, [slug, navigate])
 
   async function submit(e) {
@@ -81,6 +116,39 @@ export default function ArcEntry() {
     } finally {
       setBusy(false)
     }
+  }
+
+  if (mode === 'checking') {
+    return (
+      <div style={{
+        minHeight: '100dvh', background: '#F5FBFC', fontFamily: FF, color: NAVY,
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+      }}>
+        <div style={{ color: '#64748B', fontSize: '.9rem' }}>Loading…</div>
+      </div>
+    )
+  }
+
+  if (mode === 'notfound') {
+    return (
+      <div style={{
+        minHeight: '100dvh', background: '#F5FBFC', fontFamily: FF, color: NAVY,
+        display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '2rem',
+      }}>
+        <div style={{
+          background: 'white', borderRadius: 16, padding: '2rem', maxWidth: 420,
+          boxShadow: '0 4px 24px rgba(13,43,69,.08)', border: `1px solid ${TEAL_LIGHT}`,
+        }}>
+          <div style={{ fontSize: '1.75rem', fontWeight: 800, color: TEAL, marginBottom: '.4rem' }}>Tere Health</div>
+          <div style={{ fontSize: '1rem', color: NAVY, marginBottom: '.75rem', lineHeight: 1.5 }}>
+            This facility link is not active.
+          </div>
+          <div style={{ fontSize: '.875rem', color: '#64748B', lineHeight: 1.5 }}>
+            Contact your facility manager or Tere Health at patrick@terehealth.co.nz.
+          </div>
+        </div>
+      </div>
+    )
   }
 
   return (
