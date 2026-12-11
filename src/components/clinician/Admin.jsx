@@ -6817,7 +6817,14 @@ function EmployersPanel({ orgTypeFilter } = {}) {
     }
     try {
       await updateEmployer(editEmp.id, patch)
-      setEmployers(es => es.map(e => e.id === editEmp.id ? { ...e, ...patch } : e))
+      // Mirror the server's hash change locally so the list-view badge
+      // refreshes without a round-trip. clear_access_password → null;
+      // a new password → opaque truthy sentinel (actual bcrypt hash not
+      // returned to the client).
+      const hashOverride = patch.clear_access_password
+        ? { access_password_hash: null }
+        : (patch.access_password ? { access_password_hash: 'set' } : {})
+      setEmployers(es => es.map(e => e.id === editEmp.id ? { ...e, ...patch, ...hashOverride } : e))
       setEditEmp(null)
     } catch (e) {
       setEditError(e.message || 'Save failed')
@@ -7055,8 +7062,11 @@ function EmployersPanel({ orgTypeFilter } = {}) {
                       <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8, background: '#F0FDF4', padding: '6px 10px', borderRadius: 6, border: '1px solid #BBF7D0' }}>
                         <span style={{ fontSize: '.75rem', color: '#065F46', fontWeight: 700 }}>URL</span>
                         <code style={{ fontFamily: 'monospace', fontSize: '.8125rem', color: '#065F46' }}>terehealth.co.nz/{path}/{emp.slug}</code>
-                        {isArc && (
+                        {isArc && emp.access_password_hash && (
                           <span style={{ fontSize: '.6875rem', color: '#065F46', fontWeight: 700, background: '#D1FAE5', padding: '2px 6px', borderRadius: 4 }}>PASSWORD-GATED</span>
+                        )}
+                        {isArc && !emp.access_password_hash && (
+                          <span style={{ fontSize: '.6875rem', color: '#92400E', fontWeight: 700, background: '#FEF3C7', padding: '2px 6px', borderRadius: 4 }}>OPEN ACCESS</span>
                         )}
                         <button onClick={() => { navigator.clipboard?.writeText(`https://terehealth.co.nz/${path}/${emp.slug}`); }}
                           style={{ marginLeft: 'auto', background: '#059669', color: 'white', border: 'none', padding: '3px 10px', borderRadius: 4, cursor: 'pointer', fontSize: '.75rem', fontWeight: 600, fontFamily: 'Plus Jakarta Sans, sans-serif' }}>
