@@ -6782,6 +6782,8 @@ function EmployersPanel({ orgTypeFilter } = {}) {
       has_password: !!emp.access_password_hash,
       access_password: '',  // plaintext stays blank; admin types new value to rotate
       password_gated: !!emp.access_password_hash,  // tracks the toggle; unchecking clears the hash on save
+      // Roster gating: default-on (null in DB = true, true = true, only explicit false = open).
+      require_employee_match: emp.require_employee_match !== false,
     })
   }
 
@@ -6799,6 +6801,7 @@ function EmployersPanel({ orgTypeFilter } = {}) {
       slug: editEmp.slug.trim().toLowerCase() || null,
       usage_cap_month: editEmp.usage_cap_month === '' ? null : parseInt(editEmp.usage_cap_month, 10),
       notes: editEmp.notes.trim() || null,
+      require_employee_match: !!editEmp.require_employee_match,
     }
     // ARC password handling. Three cases for aged_care:
     //  1. Toggle ON + new value typed → rotate hash (server bcrypts).
@@ -6920,6 +6923,24 @@ function EmployersPanel({ orgTypeFilter } = {}) {
               <div>
                 <label style={{ fontSize: '.75rem', color: '#6B7280', display: 'block', marginBottom: 2 }}>URL slug ({editEmp.org_type === 'aged_care' ? 'terehealth.co.nz/arc/' : 'terehealth.co.nz/work/'}<b>SLUG</b>) — 8‑32 lowercase alphanumeric</label>
                 <input style={inp} value={editEmp.slug} onChange={e => setEditEmp(x => ({ ...x, slug: e.target.value }))} placeholder="e.g. marinefarmingassociation" />
+              </div>
+              <div style={{ background: editEmp.require_employee_match ? '#F0FDF4' : '#FEF3C7', border: `1px solid ${editEmp.require_employee_match ? '#BBF7D0' : '#FDE68A'}`, borderRadius: 6, padding: '10px 12px' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={!!editEmp.require_employee_match}
+                    onChange={e => setEditEmp(x => ({ ...x, require_employee_match: e.target.checked }))}
+                    style={{ cursor: 'pointer' }}
+                  />
+                  <span style={{ fontSize: '.8125rem', fontWeight: 700, color: editEmp.require_employee_match ? '#065F46' : '#92400E' }}>
+                    📋 Require CSV roster match {editEmp.require_employee_match ? '· strict' : '· OPEN THROUGHPUT'}
+                  </span>
+                </label>
+                <div style={{ fontSize: '.6875rem', color: '#6B7280', marginTop: 4, lineHeight: 1.4 }}>
+                  {editEmp.require_employee_match
+                    ? 'Patient must match a row in the uploaded CSV by first name + last name + DOB. Walk-ins who are not on the roster are rejected at consult creation.'
+                    : <>Anyone starting a consult at <code>terehealth.co.nz/work/{editEmp.slug || '[slug]'}</code> will be accepted and billed to this employer. No CSV upload required. Use for ARC facilities with rotating residents, or trusted partners who do not want per-person verification.</>}
+                </div>
               </div>
               {editEmp.org_type === 'aged_care' && (
                 <div style={{ background: '#F0F9FA', border: '1px solid #D4EEF0', borderRadius: 6, padding: '10px 12px' }}>

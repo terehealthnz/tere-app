@@ -44,6 +44,12 @@ const UPDATE_ALLOWLIST = new Set([
   'backup_contact_name', 'backup_contact_email',
   'delivery_status', 'delivery_status_detail',
   'facility_pharmacy_id',
+  // Admin-controlled roster gate. TRUE (default) = /work/[slug] intake
+  // must match a row in employer_employees by first_name + last_name +
+  // dob. FALSE = open throughput, any patient accepted under this
+  // employer. See create-consultation Factor 2 comment. Admin-only via
+  // the Edit employer modal; never accepted from the patient client.
+  'require_employee_match',
 ])
 
 const CREATE_ALLOWLIST = new Set([
@@ -55,6 +61,7 @@ const CREATE_ALLOWLIST = new Set([
   'clinical_contact_name', 'clinical_contact_email',
   'backup_contact_name', 'backup_contact_email',
   'facility_pharmacy_id',
+  'require_employee_match',
 ])
 
 // Slugify a company name for /work/[slug] URL access. Companies pay for the

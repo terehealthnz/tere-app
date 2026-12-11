@@ -168,36 +168,49 @@ export default async function handler(req, res) {
   if (claimedEmployerId) {
     const verified = await verifyEmployerBenefit(supabase, claimedEmployerId)
     if (verified) {
-      // Factor 2: roster match — UNCONDITIONAL. Any consult creation
-      // with an employer_id set must match a row in employer_employees
-      // for that employer. No opt-out. No client-controlled marker. No
-      // dependency on the require_employee_match column being present
-      // in the SELECT (a stale serverless deploy reading old schema
-      // was the failure mode reproduced 2026-09-20 ~00:16 and ~00:23
-      // NZDT — even after fail-closed logic was added).
+      // Factor 2: roster match — ADMIN-GATED (2026-12-11 onwards).
       //
-      // If an employer genuinely doesn't want per-worker verification
-      // in the future, we'll add explicit opt-out via a different
-      // mechanism than a boolean flag on the same query — probably a
-      // dedicated 'trusted_employer' allowlist that the code path
-      // explicitly checks. For now, safety > flexibility.
-      const rosterMatch = await matchEmployerRoster(
-        supabase,
-        verified.employer_id,
-        payload.patient_first_name,
-        payload.patient_last_name,
-        // Payload field is patient_dob (not date_of_birth) — see
-        // src/lib/supabase.js:createConsultation payload builder.
-        payload.patient_dob,
-      )
-      if (!rosterMatch.matched) {
-        console.log('[create-consultation] roster match FAILED for employer', verified.employer_id, 'name', JSON.stringify(payload.patient_first_name), JSON.stringify(payload.patient_last_name), 'dob', JSON.stringify(payload.patient_dob))
-        return res.status(403).json({
-          error: 'We could not verify you as a team member. Please check with your employer, or continue as a paying patient.',
-          code: 'NO_ROSTER_MATCH',
-        })
+      // Historical context: this was UNCONDITIONAL from 2026-09-20 to
+      // 2026-12-11 after a stale serverless deploy reading an old schema
+      // allowed a client-supplied require_employee_match:false to bypass
+      // the roster check (incident at ~00:16 and ~00:23 NZDT).
+      //
+      // The 2026-12-11 change admits an admin-side opt-out via the
+      // employers.require_employee_match column. Critical safety
+      // distinction: this value is read from the DB only. The client
+      // CANNOT override it — payload.require_employee_match is ignored.
+      // Admin controls it via /admin → Edit employer → "Require CSV
+      // roster match" checkbox.
+      //
+      // Why reintroduce the toggle: ARC facilities (aged_care org_type)
+      // with respite / short-stay residents can't reliably pre-upload
+      // CSV rosters before each admission. Nurses need to add residents
+      // on the fly. Admin now explicitly flips roster gating per-employer.
+      //
+      // Default behaviour (unchanged): if require_employee_match is
+      // TRUE or NULL, roster match is enforced. Only an explicit FALSE
+      // in the DB skips the check.
+      if (verified.require_employee_match === false) {
+        console.log('[create-consultation] roster match SKIPPED (admin opt-out) for employer', verified.employer_id, 'patient', JSON.stringify(payload.patient_first_name), JSON.stringify(payload.patient_last_name))
+      } else {
+        const rosterMatch = await matchEmployerRoster(
+          supabase,
+          verified.employer_id,
+          payload.patient_first_name,
+          payload.patient_last_name,
+          // Payload field is patient_dob (not date_of_birth) — see
+          // src/lib/supabase.js:createConsultation payload builder.
+          payload.patient_dob,
+        )
+        if (!rosterMatch.matched) {
+          console.log('[create-consultation] roster match FAILED for employer', verified.employer_id, 'name', JSON.stringify(payload.patient_first_name), JSON.stringify(payload.patient_last_name), 'dob', JSON.stringify(payload.patient_dob))
+          return res.status(403).json({
+            error: 'We could not verify you as a team member. Please check with your employer, or continue as a paying patient.',
+            code: 'NO_ROSTER_MATCH',
+          })
+        }
+        console.log('[create-consultation] roster match OK for employer', verified.employer_id, 'employee', rosterMatch.employee_id)
       }
-      console.log('[create-consultation] roster match OK for employer', verified.employer_id, 'employee', rosterMatch.employee_id)
 
       payload.employer_id   = verified.employer_id
       payload.employer_name = verified.employer_name
