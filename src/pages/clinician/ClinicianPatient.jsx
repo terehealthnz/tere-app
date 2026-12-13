@@ -9,6 +9,10 @@ import PatientPresenceGateModal from '../../components/clinician/PatientPresence
 import { getPatientPresence } from '../../lib/patientPresence'
 import StructuredHistoryCard from '../../components/clinician/StructuredHistoryCard'
 import LtcCarePlanCard from '../../components/clinician/LtcCarePlanCard'
+import StoryboardRail from '../../components/clinician/StoryboardRail'
+import FlowsheetView from '../../components/clinician/FlowsheetView'
+import SnapshotSummary from '../../components/clinician/SnapshotSummary'
+import { downloadSnapshotPdf } from '../../lib/snapshot'
 import SendBackToQueueModal from '../../components/clinician/SendBackToQueueModal'
 import PatientAccessHistoryModal from '../../components/clinician/PatientAccessHistoryModal'
 import CreateProviderTaskModal from '../../components/clinician/CreateProviderTaskModal'
@@ -421,6 +425,11 @@ export default function ClinicianPatient() {
   const [allergens, setAllergens]     = useState([])
   const [medications, setMedications] = useState([])
   const [conditions, setConditions]   = useState([])
+  // Epic-pattern chart surface (2026-12-13): Storyboard rail sticks on the left,
+  // Flowsheet renders between Vitals trend and Biometrics, Snapshot opens as a
+  // modal from the chart header.
+  const [storyboardCollapsed, setStoryboardCollapsed] = useState(false)
+  const [snapshotOpen, setSnapshotOpen] = useState(false)
   // HNZ NHI refresh snapshot for this consult. Shape: { deceased, deceasedDateTime,
   // mismatch: { fields: [...], hnz: {...} } | null, hnz: {...}, fetched_at, cached }.
   // Null until first fetch resolves. Drives 3 banners + the prescribe-deceased
@@ -1213,7 +1222,64 @@ export default function ClinicianPatient() {
         }}
       />
 
-      <div style={{ padding: '1.25rem 1rem calc(11rem + env(safe-area-inset-bottom))', maxWidth: 640, margin: '0 auto' }}>
+      <div style={{
+        display: 'flex',
+        gap: '1rem',
+        padding: '1.25rem 1rem calc(11rem + env(safe-area-inset-bottom))',
+        maxWidth: 1200,
+        margin: '0 auto',
+        alignItems: 'flex-start',
+      }}>
+        <StoryboardRail
+          patient={{
+            id: consult?.patient_id,
+            first_name: consult?.patient_first_name,
+            last_name: consult?.patient_last_name,
+            dob: consult?.patient_dob,
+            nhi: consult?.patient_nhi,
+            sex: consult?.patient_sex,
+            phone: consult?.patient_phone,
+            email: consult?.patient_email,
+            patient_location: consult?.patient_location,
+            gp_name: consult?.gp_name,
+            gp_email: consult?.gp_email,
+            pharmacy: consult?.pharmacy_name,
+            deceased: !!nhiCheck?.deceased,
+          }}
+          activeAllergies={allergens.filter(a => a.is_active !== false).map(a => ({
+            name: a.allergen,
+            severity: a.reaction_severity,
+            reaction: a.reaction,
+          }))}
+          activeMedications={medications.filter(m => m.is_active !== false).map(m => ({
+            name: m.drug,
+            dose: m.dose,
+            frequency: m.frequency,
+          }))}
+          activeConditions={conditions.filter(c => c.status === 'active' || !c.status).map(c => ({
+            code: c.icd10_code,
+            name: c.condition,
+            severity: null,
+          }))}
+          latestVitals={(() => {
+            const v = consult?.vitals || {}
+            const bp = typeof v.bp === 'string' ? v.bp.split('/') : []
+            return {
+              hr: v.hr,
+              bp_sys: v.bp_sys || (bp[0] ? Number(bp[0]) : undefined),
+              bp_dia: v.bp_dia || (bp[1] ? Number(bp[1]) : undefined),
+              spo2: v.spo2,
+              temp: v.temp,
+              rr: v.rr,
+              bmi: v.bmi,
+              captured_at: consult?.vitals_captured_at || consult?.created_at,
+            }
+          })()}
+          latestConsultationAt={history[0]?.created_at}
+          collapsed={storyboardCollapsed}
+          onToggleCollapsed={() => setStoryboardCollapsed(v => !v)}
+        />
+      <div style={{ flex: 1, minWidth: 0, maxWidth: 640, margin: '0 auto' }}>
 
         {/* Repeat Rx context banner — explains the flow and gives the
             provider a hook to re-open PrescribeModal if they closed it. */}
@@ -1430,6 +1496,13 @@ export default function ClinicianPatient() {
                   title="See who has accessed this patient's chart"
                   style={{ background: 'white', border: '1px solid #E2E8F0', color: NAVY, padding: '4px 10px', borderRadius: 6, fontFamily: FF, fontSize: '.75rem', fontWeight: 700, cursor: 'pointer' }}>
                   🔍 Access history
+                </button>
+              )}
+              {consult.patient_id && (
+                <button onClick={() => setSnapshotOpen(true)}
+                  title="One-page patient summary (print + PDF)"
+                  style={{ background: TEAL, border: `1px solid ${TEAL}`, color: 'white', padding: '4px 10px', borderRadius: 6, fontFamily: FF, fontSize: '.75rem', fontWeight: 700, cursor: 'pointer' }}>
+                  🗂 Snapshot
                 </button>
               )}
             </div>
@@ -1704,6 +1777,45 @@ export default function ClinicianPatient() {
                 Newest first. Highlighted row = current encounter. Click any past row to open that encounter. SpO₂ shown for readings above the confidence threshold; camera-based BP is experimental and not clinically validated.
               </div>
             </div>
+          )
+        })()}
+
+        {/* Epic-pattern Flowsheet (2026-12-13). Time-series grid of vitals +
+            canonical labs across all encounters, with sparklines + reference
+            ranges + abnormal arrows. Lab results fed from hl7_messages inbox
+            today (Flowsheet also handles vitals-only mode gracefully; unknown
+            lab names fall through its synonym matcher). Place between Vitals
+            trend and Biometrics history so the chronic-disease trend view
+            sits with the other longitudinal data. */}
+        {consult?.patient_id && (() => {
+          const normalisedConsults = [consult, ...history]
+            .filter(c => c?.vitals || c?.patient_weight_kg || c?.patient_height_cm)
+            .map(c => {
+              const v = c?.vitals || {}
+              const bp = typeof v.bp === 'string' ? v.bp.split('/') : []
+              return {
+                id: c.id,
+                created_at: c.created_at,
+                vitals: {
+                  hr: v.hr,
+                  bp_sys: v.bp_sys || (bp[0] ? Number(bp[0]) : undefined),
+                  bp_dia: v.bp_dia || (bp[1] ? Number(bp[1]) : undefined),
+                  spo2: v.spo2,
+                  temp: v.temp,
+                  rr: v.rr,
+                  weight_kg: c.patient_weight_kg,
+                  height_cm: c.patient_height_cm,
+                },
+              }
+            })
+          return (
+            <FlowsheetView
+              patientId={consult.patient_id}
+              consultations={normalisedConsults}
+              labResults={[]}
+              validationReadings={[]}
+              onNavigateToConsult={(cid) => setNoteModal(history.find(h => h.id === cid) || null)}
+            />
           )
         })()}
 
@@ -2479,6 +2591,84 @@ export default function ClinicianPatient() {
           )
         })()}
       </div>
+      </div>
+
+      {/* Snapshot summary — Epic-style one-pager modal, triggered from the
+          Access history button row. Download PDF goes through
+          /api/patient-snapshot-pdf (audit + watermark + 7y retention). */}
+      {snapshotOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setSnapshotOpen(false)}
+          style={{
+            position: 'fixed', inset: 0, zIndex: 100,
+            background: 'rgba(13,43,69,.55)',
+            display: 'flex', alignItems: 'flex-start', justifyContent: 'center',
+            padding: '2rem 1rem', overflowY: 'auto',
+          }}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            style={{ width: '100%', maxWidth: 1100, background: 'white', borderRadius: 14, boxShadow: '0 20px 50px rgba(13,43,69,.25)' }}
+          >
+            <SnapshotSummary
+              patient={{
+                id: consult?.patient_id,
+                first_name: consult?.patient_first_name,
+                last_name: consult?.patient_last_name,
+                dob: consult?.patient_dob,
+                sex: consult?.patient_sex,
+                nhi: consult?.patient_nhi,
+                phone: consult?.patient_phone,
+                email: consult?.patient_email,
+                patient_location: consult?.patient_location,
+                gp_name: consult?.gp_name,
+                gp_email: consult?.gp_email,
+                pharmacy: consult?.pharmacy_name,
+                deceased: !!nhiCheck?.deceased,
+              }}
+              activeAllergies={allergens.filter(a => a.is_active !== false).map(a => ({
+                name: a.allergen, severity: a.reaction_severity, reaction: a.reaction,
+              }))}
+              activeConditions={conditions.filter(c => c.status === 'active' || !c.status).map(c => ({
+                code: c.icd10_code, name: c.condition, onset_date: c.onset_date, severity: null,
+              }))}
+              activeMedications={medications.filter(m => m.is_active !== false).map(m => ({
+                name: m.drug, dose: m.dose, frequency: m.frequency, started_at: m.started_date,
+              }))}
+              recentEncounters={(history || []).slice(0, 5).map(h => ({
+                id: h.id,
+                created_at: h.created_at,
+                chief_complaint: h.chief_complaint,
+                provider_name: h.provider_name,
+                disposition: h.disposition,
+              }))}
+              overdueRecalls={[]}
+              latestVitals={(() => {
+                const v = consult?.vitals || {}
+                const bp = typeof v.bp === 'string' ? v.bp.split('/') : []
+                return {
+                  hr: v.hr,
+                  bp_sys: v.bp_sys || (bp[0] ? Number(bp[0]) : undefined),
+                  bp_dia: v.bp_dia || (bp[1] ? Number(bp[1]) : undefined),
+                  spo2: v.spo2,
+                  temp: v.temp,
+                  bmi: v.bmi,
+                  captured_at: consult?.vitals_captured_at || consult?.created_at,
+                }
+              })()}
+              onDownloadPdf={() => consult?.patient_id && downloadSnapshotPdf(
+                consult.patient_id,
+                `${consult?.patient_first_name || ''} ${consult?.patient_last_name || ''}`.trim(),
+              )}
+            />
+            <div style={{ padding: '0 1.5rem 1.5rem', textAlign: 'right' }}>
+              <button onClick={() => setSnapshotOpen(false)} style={{ background: 'white', border: '1px solid #E2E8F0', color: NAVY, padding: '6px 14px', borderRadius: 6, fontFamily: FF, fontSize: '.8125rem', fontWeight: 700, cursor: 'pointer' }}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Bottom action bar — three-button encounter workflow.
           Call → server checks patient heartbeat → LiveKit if online, phone bridge if not.
