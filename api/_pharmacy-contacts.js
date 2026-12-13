@@ -46,15 +46,25 @@ export default async function handler(req, res) {
   }
 
   // Default: emailable-set mode (list of pharmacy_ids with a dispensary_email).
-  // Supabase default row cap is 1000; we've already seeded ~1050 emailable
-  // pharmacies so raise the limit or the picker silently hides ~5% of stores.
-  const { data, error } = await supabase
-    .from('pharmacy_contacts')
-    .select('pharmacy_id')
-    .not('dispensary_email', 'is', null)
-    .limit(5000)
-  if (error) { console.error('[pharmacy-contacts] error failed:', error); return res.status(500).json({ error: 'Server error' }) }
-  const ids = (data || []).map(r => r.pharmacy_id).filter(Boolean)
+  // PostgREST's server-side max-rows setting caps every response at 1000 rows
+  // regardless of client .limit(), so page through explicitly. With ~1050
+  // emailable pharmacies this completes in 2 round-trips. Cap at 10 pages
+  // (10k) as a safety ceiling in case someone seeds the table badly.
+  const PAGE = 1000
+  const MAX_PAGES = 10
+  const ids = []
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const from = page * PAGE
+    const { data, error } = await supabase
+      .from('pharmacy_contacts')
+      .select('pharmacy_id')
+      .not('dispensary_email', 'is', null)
+      .range(from, from + PAGE - 1)
+    if (error) { console.error('[pharmacy-contacts] page', page, 'failed:', error); return res.status(500).json({ error: 'Server error' }) }
+    const chunk = (data || []).map(r => r.pharmacy_id).filter(Boolean)
+    ids.push(...chunk)
+    if (chunk.length < PAGE) break
+  }
   res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600')
   return res.status(200).json({ ids })
 }
