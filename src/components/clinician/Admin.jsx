@@ -1,6 +1,5 @@
 import React, { useEffect, useState, useCallback, lazy, Suspense } from 'react'
-import { useNavigate, useLocation } from 'react-router-dom'
-import AdminSidebar from './AdminSidebar'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { getWaitlist, markWaitlistNotified, providerDisplayName, updateConsultation, updateProvider, getAccPendingConsultations, getPendingPrescriptions, createEmployer, updateEmployer, addEmployerEmployees, getEmployers, getEmployerEmployeeCounts, getEmployerEmployees, deleteEmployerEmployee, updateEmployerEmployee, getRecentConsultations, getPaymentPendingConsultations, getRecallPendingConsultations, getCompleteSince, getCapturedSince, getFlaggedNotes, getConsultsByEmployer, getProviderPeriodConsults, getConsultDiagnostic, sendConsultCheckin, findPatientByNhi, listPromoCodes, createPromoCode, updatePromoCode, revokePromoCode, getPromoCodeRedemptions, issuePromoToPatient, getPatients } from '../../lib/supabase'
 import { apiFetch } from '../../lib/api'
 const AdminGpConfig = lazy(() => import('../../pages/clinician/AdminGpConfig'))
@@ -9146,8 +9145,16 @@ function ProviderMetricsPanel() {
 
 function AdminBody() {
   const navigate = useNavigate()
-  const locationPath = useLocation().pathname
-  const [adminTab, setAdminTab] = useState('overview')
+  const [searchParams, setSearchParams] = useSearchParams()
+  // adminTab is driven by ?tab= so the shared AdminChrome sidebar can
+  // navigate across admin pages without local state going out of sync.
+  // Default to 'overview' when no param is present.
+  const adminTab = searchParams.get('tab') || 'overview'
+  const setAdminTab = (key) => {
+    const next = new URLSearchParams(searchParams)
+    next.set('tab', key)
+    setSearchParams(next, { replace: true })
+  }
   const [waitlist, setWaitlist]   = useState([])
   const [notified, setNotified]   = useState(false)
   const [notifying, setNotifying] = useState(false)
@@ -9196,36 +9203,13 @@ function AdminBody() {
   const saved = { fontSize:'.8125rem', color:'#059669', fontWeight:600 }
 
   return (
-    <div style={{ minHeight:'100dvh', background:'#F0F2F5', fontFamily:'Plus Jakarta Sans, sans-serif' }}>
-      {/* Sticky nav — stays pinned so admin can always navigate without
-          scrolling to the top. Safe-area-inset-top padding handles iPhone
-          notch / Dynamic Island when running as a PWA (added to home
-          screen), where the status bar area would otherwise mask the nav. */}
-      <nav style={{ background:'#0D2B45', padding:'.875rem 1.5rem', paddingTop:'calc(.875rem + env(safe-area-inset-top, 0px))', display:'flex', alignItems:'center', justifyContent:'space-between', position:'sticky', top:0, zIndex:10 }}>
-        <div style={{ display:'flex', alignItems:'center', gap:'1.5rem' }}>
-          <span onClick={() => navigate('/admin')} style={{ fontFamily:'Cormorant Garamond, serif', fontStyle:'italic', color:'#D4EEF0', fontSize:'1.3rem', cursor:'pointer', userSelect:'none', transition:'opacity .15s' }} onMouseEnter={e=>e.currentTarget.style.opacity='.8'} onMouseLeave={e=>e.currentTarget.style.opacity='1'} role="link" aria-label="Tere Health — go to admin">Tere</span>
-          <span style={{ color:'rgba(255,255,255,.4)', fontSize:'.8125rem' }}>Admin</span>
-        </div>
-      </nav>
-
-      {/* Epic-pattern layout (2026-12-13): persistent left sidebar + content.
-          On mobile the sidebar collapses to a sticky hamburger strip at the
-          top of the content area. The sidebar replaces both the previous
-          hamburger AdminNavMenu and the inner <select> tab picker. */}
-      <div style={{ display:'flex', alignItems:'flex-start', minHeight:'calc(100dvh - 3.5rem)' }}>
-        <AdminSidebar
-          adminTab={adminTab}
-          setAdminTab={setAdminTab}
-          navigate={navigate}
-          pendingCounts={pendingCounts}
-          onSignOut={() => { providerLogout(); navigate('/clinician') }}
-          currentRoutePath={locationPath}
-        />
-        <div style={{ flex:1, minWidth:0, maxWidth:960, margin:'0 auto', padding:'2rem 1.5rem 3rem' }}>
-        <h1 style={{ fontSize:'1.5rem', fontWeight:700, color:'#0D2B45', marginBottom:'.25rem' }}>Clinic Admin</h1>
-        <p style={{ fontSize:'.9375rem', color:'#6B7280', marginBottom:'1.25rem' }}>Manage providers, schedule, and clinic settings.</p>
-
-        {(() => {
+    // AdminChrome (sticky navy nav + Epic-style sidebar) is now rendered by
+    // the shared layout wrapping all admin routes. Admin.jsx just emits its
+    // content pane; the chrome lives in AdminChrome.jsx.
+    <div style={{ maxWidth:960, margin:'0 auto', padding:'2rem 1.5rem 3rem' }}>
+      <h1 style={{ fontSize:'1.5rem', fontWeight:700, color:'#0D2B45', marginBottom:'.25rem' }}>Clinic Admin</h1>
+      <p style={{ fontSize:'.9375rem', color:'#6B7280', marginBottom:'1.25rem' }}>Manage providers, schedule, and clinic settings.</p>
+      {(() => {
           const WaitlistPanel = (
             <div style={card}>
               <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:'1rem' }}>
@@ -9289,9 +9273,6 @@ function AdminBody() {
             default:           return <OverviewDashboard setAdminTab={setAdminTab} />
           }
         })()}
-
-        </div>
-      </div>
     </div>
   )
 }

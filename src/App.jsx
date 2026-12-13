@@ -122,6 +122,7 @@ const ClinicianLogin      = lazy(() => import('./components/clinician/Login'))
 const Dashboard           = lazy(() => import('./components/clinician/Dashboard'))
 const ConsultView         = lazy(() => import('./components/clinician/ConsultView'))
 const Admin               = lazy(() => import('./components/clinician/Admin'))
+const AdminChrome         = lazy(() => import('./components/clinician/AdminChrome'))
 const AdminMessagesPage   = lazy(() => import('./pages/clinician/AdminSubPage').then(m => ({ default: m.AdminMessagesPage })))
 const AdminChatPage       = lazy(() => import('./pages/clinician/AdminSubPage').then(m => ({ default: m.AdminChatPage })))
 const AdminAnalyticsPage  = lazy(() => import('./pages/clinician/AdminSubPage').then(m => ({ default: m.AdminAnalyticsPage })))
@@ -381,19 +382,39 @@ export default function App() {
             only one admin surface app-wide. The legacy AdminApp tabs
             (Messages, Tere Chat, Analytics, Bookings) are reached via
             standalone sub-pages so the desktop menu dropdown can link them. */}
-        <Route path="/admin"                  element={<Admin />} />
-        <Route path="/admin/messages"         element={<AdminMessagesPage />} />
-        <Route path="/admin/chat"             element={<AdminChatPage />} />
-        <Route path="/admin/analytics"        element={<AdminAnalyticsPage />} />
-        <Route path="/admin/bookings"         element={<AdminBookingsPage />} />
-        <Route path="/admin/payroll"          element={<AdminPayroll />} />
+        {/* Epic-style admin layout (2026-12-13): AdminChrome renders the
+            persistent navy top nav + collapsible left sidebar once, and
+            every admin-prefixed child route mounts inside its <Outlet />.
+            Keeps the sidebar visible across all admin surfaces. */}
+        <Route element={<AdminChrome />}>
+          <Route path="/admin"                  element={<Admin />} />
+          <Route path="/admin/messages"         element={<AdminMessagesPage />} />
+          <Route path="/admin/chat"             element={<AdminChatPage />} />
+          <Route path="/admin/analytics"        element={<AdminAnalyticsPage />} />
+          <Route path="/admin/bookings"         element={<AdminBookingsPage />} />
+          <Route path="/admin/payroll"          element={<AdminPayroll />} />
+          <Route path="/clinician/pso"          element={<AdminPSO />} />
+          <Route path="/clinician/admin"        element={<Admin />} />
+          <Route path="/clinician/admin/flags"  element={<AdminFlags />} />
+          <Route path="/clinician/admin/triage-runs" element={<AdminTriageRuns />} />
+          <Route path="/clinician/admin/ops-drafts"  element={<AdminOpsDrafts />} />
+          <Route path="/clinician/admin/practices"   element={<AdminPractices />} />
+          <Route path="/clinician/admin/appointments"      element={<AdminAppointments />} />
+          <Route path="/clinician/admin/immunisations"     element={<AdminImmunisations />} />
+          <Route path="/clinician/admin/drug-interactions" element={<AdminDrugInteractions />} />
+          <Route path="/clinician/admin/pho-qi"            element={<AdminPhoQi />} />
+          <Route path="/clinician/admin/households"        element={<AdminHouseholds />} />
+          <Route path="/clinician/admin/recall-templates"  element={<AdminRecallTemplates />} />
+          <Route path="/clinician/admin/state-licenses" element={<AdminStateLicenses />} />
+          <Route path="/clinician/admin/gp-config"      element={<AdminGpConfig />} />
+          <Route path="/vitals-validate/dashboard"      element={<VitalsValidateDash />} />
+        </Route>
         <Route path="/provider/earnings"      element={<ProviderEarnings embedded={false} />} />
         <Route path="/provider/test-call"     element={<ProviderTestCall />} />
         <Route path="/clinician"              element={<ClinicianLogin />} />
         <Route path="/clinician/dashboard"    element={<Dashboard />} />
         <Route path="/clinician/profile"      element={<MyProfile />} />
         <Route path="/clinician/rural-shifts" element={<MyRuralShifts />} />
-        <Route path="/clinician/pso"          element={<AdminPSO />} />
         <Route path="/clinician/rural-queue"  element={<MyRuralQueue />} />
         <Route path="/clinician/pho-coordinator" element={<PhoCoordinator />} />
         <Route path="/gp/:slug"               element={<GpCoverLanding />} />
@@ -405,21 +426,7 @@ export default function App() {
         <Route path="/clinician/forgot-password" element={<ForgotPassword />} />
         <Route path="/clinician/reset-password"  element={<ResetPassword />} />
         <Route path="/clinician/reports"         element={<RadiologyReports />} />
-        <Route path="/clinician/admin"        element={<Admin />} />
-        <Route path="/clinician/admin/flags"  element={<AdminFlags />} />
-        <Route path="/clinician/admin/triage-runs" element={<AdminTriageRuns />} />
-        <Route path="/clinician/admin/ops-drafts"  element={<AdminOpsDrafts />} />
-        <Route path="/clinician/admin/practices"   element={<AdminPractices />} />
-        {/* GP PMS parity (2026-12-12) */}
-        <Route path="/clinician/admin/appointments"      element={<AdminAppointments />} />
-        <Route path="/clinician/admin/immunisations"     element={<AdminImmunisations />} />
-        <Route path="/clinician/admin/drug-interactions" element={<AdminDrugInteractions />} />
-        <Route path="/clinician/admin/pho-qi"            element={<AdminPhoQi />} />
-        <Route path="/clinician/admin/households"        element={<AdminHouseholds />} />
-        <Route path="/clinician/admin/recall-templates"  element={<AdminRecallTemplates />} />
         <Route path="/clinician/state-licenses"       element={<ProviderStateLicenses />} />
-        <Route path="/clinician/admin/state-licenses" element={<AdminStateLicenses />} />
-        <Route path="/clinician/admin/gp-config"      element={<AdminGpConfig />} />
         <Route path="/clinician/inbox"                element={<ProviderInbox />} />
         <Route path="/clinician/recalls"              element={<RecallDashboard />} />
         <Route path="/clinician/consult/:id"  element={<ConsultView />} />
@@ -450,7 +457,6 @@ export default function App() {
         <Route path="/async-message"              element={<AsyncMessage />} />
         <Route path="/async-message/:id"          element={<AsyncMessage />} />
         <Route path="/vitals-validate"                     element={<VitalsValidate />} />
-        <Route path="/vitals-validate/dashboard"           element={<VitalsValidateDash />} />
         <Route path="/rppg-replay"                         element={<RppgReplay />} />
         <Route path="/vitals-validate/participant-info"    element={<VitalsValidatePIS />} />
         <Route path="*"                           element={<Navigate to="/" replace />} />
