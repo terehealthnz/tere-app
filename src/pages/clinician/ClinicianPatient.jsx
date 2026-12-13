@@ -425,6 +425,7 @@ export default function ClinicianPatient() {
   const [allergens, setAllergens]     = useState([])
   const [medications, setMedications] = useState([])
   const [conditions, setConditions]   = useState([])
+  const [labResults, setLabResults]   = useState([])
   // Epic-pattern chart surface (2026-12-13): Storyboard rail sticks on the left,
   // Flowsheet renders between Vitals trend and Biometrics, Snapshot opens as a
   // modal from the chart header.
@@ -688,8 +689,16 @@ export default function ClinicianPatient() {
               .then(r => r.json())
               .then(d => setLabOrders(Array.isArray(d?.orders) ? d.orders : []))
               .catch(() => setLabOrders([]))
+            // Lab results flowsheet source (2026-12-13). Server flattens
+            // inbound HL7 ORU parsed_summary.obx observations into discrete
+            // rows; Flowsheet maps test_name via its synonym matcher.
+            apiFetch(`/api/lab-results?patient_id=${encodeURIComponent(data.patient_id)}`)
+              .then(r => r.json())
+              .then(d => setLabResults(Array.isArray(d?.results) ? d.results : []))
+              .catch(() => setLabResults([]))
           } else {
             setLabOrders([])
+            setLabResults([])
           }
           // Radiology referrals ordered by any Tere provider for this patient.
           // Filtered by NHI on the server since radiology_referrals doesn't
@@ -1812,7 +1821,7 @@ export default function ClinicianPatient() {
             <FlowsheetView
               patientId={consult.patient_id}
               consultations={normalisedConsults}
-              labResults={[]}
+              labResults={labResults}
               validationReadings={[]}
               onNavigateToConsult={(cid) => setNoteModal(history.find(h => h.id === cid) || null)}
             />

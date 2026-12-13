@@ -64,7 +64,7 @@ const AUTH_REQUIRED_ROUTES = new Set([
   'drug-interactions', 'drug-interaction-check', 'dismiss-patient',
   // GP PMS parity features (shipped 2026-12-12 — six parallel agent builds)
   'appointment-slots', 'immunisations', 'pho-qi', 'households', 'recall-templates',
-  'patient-snapshot-pdf',
+  'patient-snapshot-pdf', 'lab-results',
   'create-room',
   'initiate-call', 'make-call', 'end-call', 'ring-timeout', 'mark-no-show',
   'send-waiting-link',
@@ -206,6 +206,7 @@ const AUTH_REQUIRED_ROUTES = new Set([
 const PATIENT_TOKEN_READ_ROUTES = new Set([
   'patient-medications',
   'lab-orders',
+  'lab-results',
   'radiology-reports',
   'patient-enrolment-own',
   // Phase 4 — patient sees their own active LTC care plans on /patient/gp
@@ -441,6 +442,9 @@ const ROUTES = {
   'recall-templates':          () => import('./_recall-templates.js'),
   // Epic-style patient snapshot PDF export (2026-12-13)
   'patient-snapshot-pdf':      () => import('./_patient-snapshot-pdf.js'),
+  // Lab results flowsheet source — flattens inbound HL7 ORU parsed_summary.obx
+  // observations into Flowsheet-ready rows. GET only, scoped by patient_id.
+  'lab-results':               () => import('./_lab-results.js'),
   'incidents':                 () => import('./_incidents.js'),
   'consents':                  () => import('./_consents.js'),
   'bookings':                  () => import('./_bookings.js'),
