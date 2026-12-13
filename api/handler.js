@@ -212,6 +212,11 @@ const PATIENT_TOKEN_READ_ROUTES = new Set([
 // ── Rate limiting (in-memory, per instance) ──────────────────────────────────
 const RATE_WINDOWS = new Map() // key → { count, reset }
 const PAYMENT_ROUTES = new Set(['create-payment-intent', 'capture-payment', 'cancel-payment', 'windcave-create-session', 'windcave-query', 'windcave-complete', 'windcave-refund', 'capture-consult'])
+// Unauth routes that burn Bedrock or Deepgram tokens per request. Kept to
+// 20/15min/IP so a single patient's triage (~1 assess-acc + ~1 verify-acc)
+// has 10× headroom while a cost-abuse flood is capped at ~$0.30/15min/IP
+// on Bedrock Sonnet pricing.
+const AI_TIGHT_RATE_ROUTES = new Set(['assess-acc', 'verify-acc', 'transcribe'])
 
 function checkRateLimit(key, maxReqs, windowMs) {
   const now = Date.now()
@@ -683,21 +688,28 @@ export default async function handler(req, res) {
   }
 
   // ── Rate limiting ───────────────────────────────────────────────────────────
-  // Three buckets keyed per-IP so a NAT'd household or corporate edge doesn't
+  // Four buckets keyed per-IP so a NAT'd household or corporate edge doesn't
   // trip everyone at once, and provider-authed traffic isn't clamped by anon-
   // burst limits.
   //   pay:  50/hr        — card-testing prevention on payment routes
+  //   ai:   20/15min     — unauth routes that burn Bedrock / Deepgram tokens
+  //                        (prompt-injection + cost-abuse defence; a single
+  //                        patient does ~1 assess-acc + ~1 verify-acc per
+  //                        triage, so 20 is 10× headroom for retries)
   //   auth: 1200/15min   — provider-authed routes (we know who they are; SPA
   //                        hydration + realtime polling burns fast)
-  //   gen:  400/15min    — anon routes (triage, consent, pharmacies etc.);
+  //   gen:  400/15min    — other anon routes (triage, consent, pharmacies etc.);
   //                        was 100 which failed real patients on NAT'd IPs
   const isPayment = PAYMENT_ROUTES.has(route)
+  const isAiTight = AI_TIGHT_RATE_ROUTES.has(route)
   const isAuthed  = AUTH_REQUIRED_ROUTES.has(route)
   const limited = isPayment
     ? checkRateLimit(`pay:${ip}`, 50, 60 * 60 * 1000)
-    : isAuthed
-      ? checkRateLimit(`auth:${ip}`, 1200, 15 * 60 * 1000)
-      : checkRateLimit(`gen:${ip}`, 400, 15 * 60 * 1000)
+    : isAiTight
+      ? checkRateLimit(`ai:${ip}`, 20, 15 * 60 * 1000)
+      : isAuthed
+        ? checkRateLimit(`auth:${ip}`, 1200, 15 * 60 * 1000)
+        : checkRateLimit(`gen:${ip}`, 400, 15 * 60 * 1000)
   if (limited) {
     logRequest(ip, route, 429, 'rate_limited')
     res.setHeader('Retry-After', isPayment ? '3600' : '900')

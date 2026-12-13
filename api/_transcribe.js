@@ -1,13 +1,34 @@
+// Max audio payload in bytes. A typical 2-min webm consult clip is under
+// 2 MB; 25 MB is well above legitimate traffic but hard-caps the Deepgram
+// cost + egress cost per request. Enforced twice: Content-Length header
+// (fast path) + running stream total (defends against missing/lying header).
+const MAX_AUDIO_BYTES = 25 * 1024 * 1024
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).end()
   // Accept either name so operators don't need to reconfigure Vercel.
   const apiKey = process.env.DEEPGRAM_API_KEY || process.env.DEEPGRAM_API_SECRET_KEY
   if (!apiKey) return res.status(500).json({ error: 'Deepgram API key not configured' })
 
+  // Reject oversized uploads before we buffer anything. Content-Length is a
+  // hint — the stream check below is authoritative in case a client lies.
+  const declaredLen = parseInt(req.headers['content-length'] || '0', 10)
+  if (declaredLen > MAX_AUDIO_BYTES) {
+    return res.status(413).json({ error: 'Audio payload too large (max 25 MB)' })
+  }
+
   try {
-    // Collect raw audio stream (bodyParser disabled in handler.js for audio/* content types)
+    // Collect raw audio stream (bodyParser disabled in handler.js for audio/* content types).
+    // Abort mid-stream if we exceed the cap — don't wait for Buffer.concat to tell us.
+    let totalBytes = 0
     const chunks = []
-    for await (const chunk of req) chunks.push(chunk)
+    for await (const chunk of req) {
+      totalBytes += chunk.length
+      if (totalBytes > MAX_AUDIO_BYTES) {
+        return res.status(413).json({ error: 'Audio payload too large (max 25 MB)' })
+      }
+      chunks.push(chunk)
+    }
     const audio = Buffer.concat(chunks)
     if (!audio.length) return res.status(400).json({ error: 'No audio data' })
 
