@@ -64,6 +64,7 @@ const AUTH_REQUIRED_ROUTES = new Set([
   'drug-interactions', 'drug-interaction-check', 'dismiss-patient',
   // GP PMS parity features (shipped 2026-12-12 — six parallel agent builds)
   'appointment-slots', 'immunisations', 'pho-qi', 'households', 'recall-templates',
+  'patient-snapshot-pdf',
   'create-room',
   'initiate-call', 'make-call', 'end-call', 'ring-timeout', 'mark-no-show',
   'send-waiting-link',
@@ -438,6 +439,8 @@ const ROUTES = {
   'cron-pho-qi-rollup':        () => import('./_cron-pho-qi-rollup.js'),
   'households':                () => import('./_households.js'),
   'recall-templates':          () => import('./_recall-templates.js'),
+  // Epic-style patient snapshot PDF export (2026-12-13)
+  'patient-snapshot-pdf':      () => import('./_patient-snapshot-pdf.js'),
   'incidents':                 () => import('./_incidents.js'),
   'consents':                  () => import('./_consents.js'),
   'bookings':                  () => import('./_bookings.js'),
