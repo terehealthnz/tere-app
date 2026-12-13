@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback, lazy, Suspense } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useLocation } from 'react-router-dom'
+import AdminSidebar from './AdminSidebar'
 import { getWaitlist, markWaitlistNotified, providerDisplayName, updateConsultation, updateProvider, getAccPendingConsultations, getPendingPrescriptions, createEmployer, updateEmployer, addEmployerEmployees, getEmployers, getEmployerEmployeeCounts, getEmployerEmployees, deleteEmployerEmployee, updateEmployerEmployee, getRecentConsultations, getPaymentPendingConsultations, getRecallPendingConsultations, getCompleteSince, getCapturedSince, getFlaggedNotes, getConsultsByEmployer, getProviderPeriodConsults, getConsultDiagnostic, sendConsultCheckin, findPatientByNhi, listPromoCodes, createPromoCode, updatePromoCode, revokePromoCode, getPromoCodeRedemptions, issuePromoToPatient, getPatients } from '../../lib/supabase'
 import { apiFetch } from '../../lib/api'
 const AdminGpConfig = lazy(() => import('../../pages/clinician/AdminGpConfig'))
@@ -37,88 +38,10 @@ function useClinicianAuth() {
   useEffect(() => { if (!sessionStorage.getItem('clinicianAuth')) navigate('/clinician?redirect=/clinician/admin') }, [navigate])
 }
 
-// Top-right nav on Admin — a hamburger that expands into a floating menu of
-// admin destinations. Replaces a horizontal row of buttons that was starting
-// to feel cramped on narrow viewports and expected more entries (validation
-// dashboard was the trigger). Menu closes on outside click or a nav choice.
-function AdminNavMenu({ navigate }) {
-  const [open, setOpen] = useState(false)
-  const menuRef = React.useRef(null)
-
-  useEffect(() => {
-    if (!open) return
-    const onDoc = e => { if (!menuRef.current?.contains(e.target)) setOpen(false) }
-    document.addEventListener('mousedown', onDoc)
-    return () => document.removeEventListener('mousedown', onDoc)
-  }, [open])
-
-  const go = (path) => { setOpen(false); navigate(path) }
-  const signOut = () => {
-    setOpen(false)
-    providerLogout()
-    navigate('/clinician')
-  }
-
-  const items = [
-    { label: '← Queue',           onClick: () => go('/provider') },
-    { label: '← Dashboard',       onClick: () => go('/clinician/dashboard') },
-    { label: '✉️ Messages',       onClick: () => go('/admin/messages') },
-    { label: '💬 Tere Chat',      onClick: () => go('/admin/chat') },
-    { label: '📊 Analytics',      onClick: () => go('/admin/analytics') },
-    { label: '📆 Bookings',       onClick: () => go('/admin/bookings') },
-    { label: '🔬 Validation',     onClick: () => go('/vitals-validate/dashboard') },
-    { label: '🚩 Feature flags',  onClick: () => go('/clinician/admin/flags') },
-    { label: '🤖 Triage runs',    onClick: () => go('/clinician/admin/triage-runs') },
-    { label: '✍️  Ops drafts',     onClick: () => go('/clinician/admin/ops-drafts') },
-    { label: '🏥 Practices',      onClick: () => go('/clinician/admin/practices') },
-    { label: '📅 Appointments',   onClick: () => go('/clinician/admin/appointments') },
-    { label: '💉 Immunisations',  onClick: () => go('/clinician/admin/immunisations') },
-    { label: '💊 Drug interactions', onClick: () => go('/clinician/admin/drug-interactions') },
-    { label: '📈 PHO QI',         onClick: () => go('/clinician/admin/pho-qi') },
-    { label: '👪 Households',     onClick: () => go('/clinician/admin/households') },
-    { label: '🔔 Recall templates', onClick: () => go('/clinician/admin/recall-templates') },
-    { label: 'Sign out',          onClick: signOut, danger: true },
-  ]
-
-  return (
-    <div ref={menuRef} style={{ position:'relative' }}>
-      <button
-        onClick={() => setOpen(o => !o)}
-        aria-label="Open navigation menu"
-        aria-expanded={open}
-        style={{
-          background:'rgba(255,255,255,.1)', border:'none', color:'rgba(255,255,255,.9)',
-          padding:'8px 14px', borderRadius:6, cursor:'pointer', fontSize:'.9rem',
-          display:'flex', alignItems:'center', gap:'.4rem', fontWeight:500,
-        }}>
-        <span aria-hidden="true" style={{ fontSize:'1rem', lineHeight:1 }}>☰</span>
-        <span>Menu</span>
-      </button>
-      {open && (
-        <div style={{
-          position:'absolute', top:'calc(100% + 8px)', right:0, minWidth:200,
-          background:'white', borderRadius:10, boxShadow:'0 8px 24px rgba(0,0,0,.18)',
-          border:'1px solid #E2E8F0', overflow:'hidden', zIndex:1000,
-        }}>
-          {items.map((it, i) => (
-            <button key={i} onClick={it.onClick}
-              style={{
-                width:'100%', textAlign:'left', background:'none', border:'none',
-                padding:'.75rem 1rem', cursor:'pointer',
-                fontFamily:'Plus Jakarta Sans, sans-serif', fontSize:'.9rem',
-                color: it.danger ? '#B91C1C' : '#0D2B45', fontWeight:500,
-                borderTop: i === 0 ? 'none' : '1px solid #F1F5F9',
-              }}
-              onMouseEnter={e => e.currentTarget.style.background = '#F8FAFC'}
-              onMouseLeave={e => e.currentTarget.style.background = 'transparent'}>
-              {it.label}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  )
-}
+// Legacy AdminNavMenu + inner <select> tab picker replaced 2026-12-13 by the
+// Epic-style AdminSidebar component. The sidebar unifies both navigation
+// surfaces (18 route targets from the hamburger + 25 tab keys from the
+// select) into 8 collapsible groups on a 240px left rail.
 
 // SupportPanel — patient-submitted "Contact us" tickets. Reads from
 // /api/patient-support. Admin can open a ticket, send a reply email
@@ -9223,6 +9146,7 @@ function ProviderMetricsPanel() {
 
 function AdminBody() {
   const navigate = useNavigate()
+  const locationPath = useLocation().pathname
   const [adminTab, setAdminTab] = useState('overview')
   const [waitlist, setWaitlist]   = useState([])
   const [notified, setNotified]   = useState(false)
@@ -9282,69 +9206,24 @@ function AdminBody() {
           <span onClick={() => navigate('/admin')} style={{ fontFamily:'Cormorant Garamond, serif', fontStyle:'italic', color:'#D4EEF0', fontSize:'1.3rem', cursor:'pointer', userSelect:'none', transition:'opacity .15s' }} onMouseEnter={e=>e.currentTarget.style.opacity='.8'} onMouseLeave={e=>e.currentTarget.style.opacity='1'} role="link" aria-label="Tere Health — go to admin">Tere</span>
           <span style={{ color:'rgba(255,255,255,.4)', fontSize:'.8125rem' }}>Admin</span>
         </div>
-        <AdminNavMenu navigate={navigate} />
       </nav>
 
-      <div style={{ maxWidth:720, margin:'0 auto', padding:'2rem 1.5rem 3rem' }}>
+      {/* Epic-pattern layout (2026-12-13): persistent left sidebar + content.
+          On mobile the sidebar collapses to a sticky hamburger strip at the
+          top of the content area. The sidebar replaces both the previous
+          hamburger AdminNavMenu and the inner <select> tab picker. */}
+      <div style={{ display:'flex', alignItems:'flex-start', minHeight:'calc(100dvh - 3.5rem)' }}>
+        <AdminSidebar
+          adminTab={adminTab}
+          setAdminTab={setAdminTab}
+          navigate={navigate}
+          pendingCounts={pendingCounts}
+          onSignOut={() => { providerLogout(); navigate('/clinician') }}
+          currentRoutePath={locationPath}
+        />
+        <div style={{ flex:1, minWidth:0, maxWidth:960, margin:'0 auto', padding:'2rem 1.5rem 3rem' }}>
         <h1 style={{ fontSize:'1.5rem', fontWeight:700, color:'#0D2B45', marginBottom:'.25rem' }}>Clinic Admin</h1>
-        <p style={{ fontSize:'.9375rem', color:'#6B7280', marginBottom:'1rem' }}>Manage providers, schedule, and clinic settings.</p>
-
-        {/* Tabs — desktop: horizontal row, mobile: dropdown */}
-        {(() => {
-          const ADMIN_TABS = [
-            { id:'overview',     label:'📊 Overview' },
-            { id:'operations',   label:'🩺 Operations' },
-            { id:'finance',      label:'💰 Finance & Payroll' },
-            { id:'team',         label:'👥 Team' },
-            { id:'careers',      label:'💼 Careers' },
-            { id:'meetings',     label:'📅 Meetings' },
-            { id:'quality',      label:'📈 Quality' },
-            { id:'compliance',   label:'🔒 Compliance' },
-            { id:'hpi',          label:'🩺 HPI Lookup' },
-            { id:'nhi',          label:'🩺 NHI Lookup' },
-            { id:'acc',          label:'⚡ ACC' },
-            { id:'employers',    label:'🏢 Employers' },
-            { id:'arc',          label:'🏥 ARC / Rest homes' },
-            { id:'pso',          label:'💊 PSOs & Standing Orders' },
-            { id:'promo_codes',  label:'🏷️ Promo codes' },
-            { id:'support',      label:`🎫 Support${pendingCounts.support ? ` (${pendingCounts.support})` : ''}` },
-            { id:'testimonials', label:`⭐ Testimonials${pendingCounts.testimonials ? ` (${pendingCounts.testimonials})` : ''}` },
-            { id:'gp_letters',   label:`✉️ GP letters${pendingCounts.gp_letters ? ` (${pendingCounts.gp_letters})` : ''}` },
-            { id:'research',     label:'🔬 Research' },
-            { id:'patients',     label:'👥 Patients' },
-            { id:'enrolment',    label:'📋 Enrolment' },
-            { id:'recalls_campaigns', label:'📢 Campaigns' },
-            { id:'capitation_claims', label:'💰 Capitation' },
-            { id:'pho_reporting', label:'📊 PHO Reporting' },
-            { id:'gp_config',    label:'🗓 GP Config' },
-          ]
-          return (
-            <div style={{ width:'100%', maxWidth:360, display:'flex', alignItems:'center', gap:8, background:'#F7F5F0', borderRadius:10, border:'1.5px solid #E2E8F0', position:'sticky', top:'calc(3.5rem + env(safe-area-inset-top, 0px))', zIndex:9, marginBottom:'1.5rem', boxShadow:'0 2px 8px rgba(13,43,69,.08)' }}>
-              <select
-                value={adminTab}
-                onChange={e => {
-                  // PSO has its own full-page shell (NAVY nav bar + own
-                  // scrolling container); embedding it inside the admin
-                  // tab panel double-renders chrome. Navigate instead so
-                  // it still appears in the dropdown for discoverability
-                  // but renders on its own route.
-                  if (e.target.value === 'pso') { navigate('/clinician/pso'); return }
-                  setAdminTab(e.target.value)
-                }}
-                style={{
-                  flex:1, background:'transparent', color:'#0D2B45', border:'none', outline:'none',
-                  borderRadius:10, padding:'10px 40px 10px 14px',
-                  fontSize:'.9375rem', fontFamily:'Plus Jakarta Sans, sans-serif', fontWeight:700,
-                  appearance:'none', WebkitAppearance:'none', cursor:'pointer', minHeight:44,
-                }}>
-                {ADMIN_TABS.map(({ id, label }) => (
-                  <option key={id} value={id}>{label}</option>
-                ))}
-              </select>
-              <span style={{ position:'absolute', right:12, color:'#6B7280', fontSize:'1.1rem', pointerEvents:'none' }}>▾</span>
-            </div>
-          )
-        })()}
+        <p style={{ fontSize:'.9375rem', color:'#6B7280', marginBottom:'1.25rem' }}>Manage providers, schedule, and clinic settings.</p>
 
         {(() => {
           const WaitlistPanel = (
@@ -9411,6 +9290,7 @@ function AdminBody() {
           }
         })()}
 
+        </div>
       </div>
     </div>
   )
