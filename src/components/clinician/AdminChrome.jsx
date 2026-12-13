@@ -59,7 +59,14 @@ export default function AdminChrome() {
     ]).then(([support, gp, testi]) => {
       if (cancelled) return
       const supportList = Array.isArray(support) ? support : (Array.isArray(support?.tickets) ? support.tickets : [])
-      const adminTickets = supportList.filter(t => t.routed_to === 'admin' || !t.routed_to)
+      // Count only open tickets routed to admin (or unrouted). Resolved and
+      // closed tickets are historical — showing them on the badge was giving
+      // false "unread" signal (noticed 2026-12-13 with 2 resolved tickets
+      // still throwing a badge). Badge auto-hides when count is 0.
+      const adminTickets = supportList.filter(t =>
+        (t.routed_to === 'admin' || !t.routed_to) &&
+        t.status !== 'resolved' && t.status !== 'closed'
+      )
       setPendingCounts({
         support: adminTickets.length,
         gp_letters: Array.isArray(gp) ? gp.length : 0,
