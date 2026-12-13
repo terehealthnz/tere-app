@@ -1,134 +1,146 @@
-// Drug interaction checker using free RxNorm + NLM Interaction APIs
+// /api/drug-interactions — admin CRUD surface for the drug_interactions
+// table that backs the PrescribeModal safety banner.
+//
+// This endpoint is the admin viewer (AdminDrugInteractions.jsx). The
+// per-prescription check runs through /api/drug-interaction-check so the
+// prescribing path can return in one round trip without loading the
+// entire table client-side.
+//
+// Auth model: guardProvider + inline is_admin check. The interactions
+// table is non-PHI (a reference catalogue) but mutating it changes a
+// clinical-safety surface, so writes are admin-only.
+//
+// Actions:
+//   GET  ?action=list                        → list all interactions
+//   POST { action: 'create', ...row }        → insert
+//   POST { action: 'update', id, ...row }    → patch
+//   POST { action: 'delete', id }            → remove
+
 import { createClient } from '@supabase/supabase-js'
+import { guardProvider } from './_auth.js'
 
-const RXNORM_BASE = 'https://rxnav.nlm.nih.gov/REST'
+const VALID_SEVERITY = new Set(['contraindicated', 'major', 'moderate', 'minor'])
 
-async function getRxcui(drugName) {
-  const res = await fetch(`${RXNORM_BASE}/rxcui.json?name=${encodeURIComponent(drugName)}&search=1`)
-  const data = await res.json()
-  const ids = data?.idGroup?.rxnormId
-  return ids && ids.length > 0 ? ids[0] : null
+function admin() {
+  return createClient(
+    process.env.VITE_SUPABASE_URL,
+    process.env.SUPABASE_SERVICE_ROLE_KEY,
+    { auth: { autoRefreshToken: false, persistSession: false } },
+  )
 }
 
-async function checkInteractions(rxcuis) {
-  if (rxcuis.length < 2) return []
-  const url = `${RXNORM_BASE}/interaction/list.json?rxcuis=${rxcuis.join('+')}`
-  const res = await fetch(url)
-  const data = await res.json()
-  const pairs = data?.fullInteractionTypeGroup?.[0]?.fullInteractionType || []
-  return pairs.flatMap(p => p.interactionPair || []).map(pair => ({
-    description: pair.description,
-    severity: pair.severity || 'unknown',
-    drug1: pair.interactionConcept?.[0]?.minConceptItem?.name,
-    drug2: pair.interactionConcept?.[1]?.minConceptItem?.name,
-  }))
+function isAdmin(provider) {
+  return Boolean(provider?.is_admin)
 }
 
-function normaliseSeverity(s) {
-  const lower = (s || '').toLowerCase()
-  if (lower.includes('high') || lower.includes('major')) return 'major'
-  if (lower.includes('moderate') || lower.includes('medium')) return 'moderate'
-  if (lower.includes('minor') || lower.includes('low')) return 'minor'
-  return 'unknown'
+// Normalise a drug name for storage + comparison: lowercase, trim, collapse
+// internal whitespace. Mirrors the check endpoint so a row inserted via the
+// admin viewer matches a name typed in PrescribeModal regardless of case.
+function normName(v) {
+  return String(v || '').toLowerCase().trim().replace(/\s+/g, ' ')
 }
 
-// Known allergy cross-reactivity rules: allergy keyword → drugs that are contraindicated
-const ALLERGY_RULES = [
-  {
-    allergyKeywords: ['penicillin', 'amoxicillin', 'ampicillin', 'flucloxacillin'],
-    contraindicated: ['amoxicillin', 'ampicillin', 'flucloxacillin', 'amoxiclav', 'co-amoxiclav', 'piperacillin', 'phenoxymethylpenicillin', 'benzylpenicillin', 'phenoxypenicillin'],
-    warning: 'ALLERGY WARNING: Patient has a documented penicillin allergy. This drug is a penicillin or cross-reactive beta-lactam. Do not prescribe without specialist review.',
-  },
-  {
-    allergyKeywords: ['sulfa', 'sulfonamide', 'sulphonamide', 'bactrim', 'trimethoprim'],
-    contraindicated: ['bactrim', 'trimethoprim', 'co-trimoxazole', 'sulfamethoxazole'],
-    warning: 'ALLERGY WARNING: Patient has a documented sulfonamide allergy.',
-  },
-  {
-    allergyKeywords: ['aspirin', 'nsaid', 'ibuprofen', 'naproxen'],
-    contraindicated: ['ibuprofen', 'naproxen', 'diclofenac', 'celecoxib', 'aspirin', 'indomethacin', 'ketoprofen'],
-    warning: 'ALLERGY WARNING: Patient has a documented NSAID/aspirin allergy or intolerance.',
-  },
-]
-
-function checkAllergyContraindication(drugName, allergies) {
-  const drugLower = drugName.toLowerCase()
-  const allergyLower = (allergies || '').toLowerCase()
-  for (const rule of ALLERGY_RULES) {
-    const allergyMatched = rule.allergyKeywords.some(kw => allergyLower.includes(kw))
-    const drugMatched = rule.contraindicated.some(d => drugLower.includes(d) || d.includes(drugLower))
-    if (allergyMatched && drugMatched) {
-      return { warning: rule.warning, severity: 'major' }
-    }
-  }
-  return null
+function projectInteraction(body) {
+  const row = {}
+  if (body.drug_a !== undefined)      row.drug_a      = normName(body.drug_a)
+  if (body.drug_b !== undefined)      row.drug_b      = normName(body.drug_b)
+  if (body.severity !== undefined)    row.severity    = String(body.severity || '').toLowerCase().trim()
+  if (body.description !== undefined) row.description = String(body.description || '').trim()
+  if (body.management !== undefined)  row.management  = String(body.management || '').trim()
+  if (body.source !== undefined)      row.source      = String(body.source || '').trim()
+  return row
 }
 
 export default async function handler(req, res) {
-  if (req.method !== 'POST') return res.status(405).end()
-  const { drug, patientMedications, patientAllergies, consultationId, providerId, override, overrideReason } = req.body
-  if (!drug) return res.status(400).json({ error: 'drug required' })
-
-  // Check allergy contraindications first (before RxNorm lookup)
-  const allergyWarning = checkAllergyContraindication(drug, patientAllergies)
-  if (allergyWarning && !override) {
-    return res.status(200).json({
-      drug,
-      rxcuis: [],
-      interactions: [{ description: allergyWarning.warning, severity: allergyWarning.severity, drug1: drug, drug2: 'Patient allergy', isAllergyWarning: true }],
-      maxSeverity: 'major',
-      safe: false,
-      allergyContraindication: true,
-    })
+  const auth = await guardProvider(req, res)
+  if (!auth) return
+  if (!isAdmin(auth.provider)) {
+    return res.status(403).json({ error: 'admin only' })
   }
+  const supabase = admin()
 
   try {
-    // Parse patient meds into individual drug names
-    const medList = (patientMedications || '')
-      .split(/[,;\n]/)
-      .map(m => m.trim().split(/\s+/)[0]) // take first word (drug name)
-      .filter(m => m.length > 2)
+    if (req.method === 'GET') {
+      const action = req.query?.action || 'list'
+      if (action !== 'list') return res.status(400).json({ error: `unknown GET action "${action}"` })
+      const { data, error } = await supabase
+        .from('drug_interactions')
+        .select('id, drug_a, drug_b, severity, description, management, source, created_at')
+        .order('severity', { ascending: true })
+        .order('drug_a',   { ascending: true })
+      if (error) {
+        console.error('[drug-interactions] list failed:', error.message)
+        return res.status(500).json({ error: 'Server error' })
+      }
+      return res.status(200).json({ interactions: data || [] })
+    }
 
-    // Look up RxCUIs for all drugs
-    const allDrugs = [drug, ...medList]
-    const rxcuiResults = await Promise.allSettled(allDrugs.map(d => getRxcui(d)))
-    const rxcuis = rxcuiResults
-      .map((r, i) => ({ drug: allDrugs[i], rxcui: r.status === 'fulfilled' ? r.value : null }))
-      .filter(x => x.rxcui)
+    if (req.method === 'POST') {
+      const body = req.body || {}
+      const action = body.action
 
-    const rxcuiList = rxcuis.map(x => x.rxcui)
-    const interactions = rxcuiList.length >= 2 ? await checkInteractions(rxcuiList) : []
+      if (action === 'create') {
+        const row = projectInteraction(body)
+        if (!row.drug_a || !row.drug_b) {
+          return res.status(400).json({ error: 'drug_a + drug_b required' })
+        }
+        if (!VALID_SEVERITY.has(row.severity)) {
+          return res.status(400).json({ error: `severity must be one of ${[...VALID_SEVERITY].join(', ')}` })
+        }
+        if (!row.description) {
+          return res.status(400).json({ error: 'description required' })
+        }
+        if (!row.source) row.source = 'manual'
+        if (!row.management) row.management = ''
+        const { data, error } = await supabase
+          .from('drug_interactions')
+          .insert(row).select().single()
+        if (error) {
+          console.error('[drug-interactions] create failed:', error.message)
+          return res.status(500).json({ error: 'Server error' })
+        }
+        return res.status(200).json({ interaction: data })
+      }
 
-    const normalised = interactions.map(i => ({ ...i, severity: normaliseSeverity(i.severity) }))
-    const maxSeverity = normalised.some(i => i.severity === 'major') ? 'major'
-      : normalised.some(i => i.severity === 'moderate') ? 'moderate'
-      : normalised.some(i => i.severity === 'minor') ? 'minor'
-      : 'none'
+      if (action === 'update') {
+        const { id } = body
+        if (!id) return res.status(400).json({ error: 'id required' })
+        const patch = projectInteraction(body)
+        if (patch.severity !== undefined && !VALID_SEVERITY.has(patch.severity)) {
+          return res.status(400).json({ error: `severity must be one of ${[...VALID_SEVERITY].join(', ')}` })
+        }
+        if (Object.keys(patch).length === 0) {
+          return res.status(400).json({ error: 'no fields to update' })
+        }
+        const { data, error } = await supabase
+          .from('drug_interactions')
+          .update(patch).eq('id', id).select().single()
+        if (error) {
+          console.error('[drug-interactions] update failed:', error.message)
+          return res.status(500).json({ error: 'Server error' })
+        }
+        return res.status(200).json({ interaction: data })
+      }
 
-    // Log to Supabase
-    try {
-      const supabase = createClient(process.env.VITE_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
-      await supabase.from('drug_interactions_log').insert({
-        consultation_id: consultationId || null,
-        provider_id: providerId || null,
-        drug_checked: drug,
-        patient_meds: patientMedications || '',
-        interactions: normalised,
-        max_severity: maxSeverity,
-        overridden: !!override,
-        override_reason: overrideReason || null,
-      })
-    } catch {}
+      if (action === 'delete') {
+        const { id } = body
+        if (!id) return res.status(400).json({ error: 'id required' })
+        const { error } = await supabase
+          .from('drug_interactions')
+          .delete().eq('id', id)
+        if (error) {
+          console.error('[drug-interactions] delete failed:', error.message)
+          return res.status(500).json({ error: 'Server error' })
+        }
+        return res.status(200).json({ ok: true })
+      }
 
-    return res.status(200).json({
-      drug,
-      rxcuis: rxcuis.map(x => ({ drug: x.drug, rxcui: x.rxcui })),
-      interactions: normalised,
-      maxSeverity,
-      safe: maxSeverity === 'none' || maxSeverity === 'minor',
-    })
+      return res.status(400).json({ error: `unknown POST action "${action}"` })
+    }
+
+    return res.status(405).json({ error: 'Method not allowed' })
   } catch (e) {
-    console.error('[drug-interactions]', e)
+    console.error('[drug-interactions] handler error:', e)
     return res.status(500).json({ error: 'Server error' })
   }
 }

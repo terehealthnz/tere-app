@@ -587,13 +587,38 @@ export function PrescribeModal({ open, onClose, consult, onDone, prefill, repres
     setCheckingInteractions(true)
     setInteractions(null)
     try {
-      const res = await apiFetch('/api/drug-interactions', {
+      // Split free-text patient meds/allergies into token arrays for the
+      // new /api/drug-interaction-check endpoint (shipped 2026-12-12 along
+      // with the local drug_interactions + allergen_classes tables).
+      const tokenise = (s) => String(s || '')
+        .split(/[,\n;]+/).map(t => t.trim()).filter(Boolean)
+      const res = await apiFetch('/api/drug-interaction-check', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ drug: drugName, patientMedications: consult?.medications || '', patientAllergies: consult?.patient_allergies || '', consultationId: consult?.id, providerId }),
+        body: JSON.stringify({
+          new_drug: drugName,
+          current_medications: tokenise(consult?.medications),
+          patient_allergies: tokenise(consult?.patient_allergies),
+        }),
       })
       const data = await res.json()
-      if (!data.error) setInteractions(data)
+      if (!data.error) {
+        // Translate new response shape → legacy shape the UI already renders.
+        // New: { warnings:[{severity,drug_a,drug_b,description,management}], allergy_alerts:[...] }
+        // Legacy UI expected: { interactions:[{severity,description}], maxSeverity }
+        const warnings = Array.isArray(data.warnings) ? data.warnings : []
+        const allergyAlerts = Array.isArray(data.allergy_alerts) ? data.allergy_alerts : []
+        const severityRank = { contraindicated: 4, major: 3, moderate: 2, minor: 1 }
+        const maxSeverity = warnings.reduce((max, w) => {
+          const r = severityRank[w.severity] || 0
+          return r > max.r ? { severity: w.severity, r } : max
+        }, { severity: null, r: 0 }).severity
+        setInteractions({
+          interactions: warnings,
+          allergyAlerts,
+          maxSeverity,
+        })
+      }
     } catch {}
     setCheckingInteractions(false)
   }
@@ -1085,7 +1110,7 @@ export function PrescribeModal({ open, onClose, consult, onDone, prefill, repres
                   <div style={{fontSize:'.75rem',color:'#DC2626',marginBottom:4,fontWeight:600}}>Major interaction — document reason to proceed</div>
                   <input value={overrideReason} onChange={e=>setOverrideReason(e.target.value)} placeholder="Clinical reason for prescribing despite interaction…"
                     style={{width:'100%',boxSizing:'border-box',padding:'6px 8px',border:'1.5px solid #FECACA',borderRadius:6,fontSize:'.8125rem',fontFamily:'Plus Jakarta Sans, sans-serif'}} />
-                  <button onClick={()=>{if(overrideReason.trim()){setInteractionOverride(true);apiFetch('/api/drug-interactions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({drug:rx.medication,patientMedications:consult?.medications,consultationId:consult?.id,providerId,override:true,overrideReason})})}}}
+                  <button onClick={()=>{if(overrideReason.trim()){setInteractionOverride(true);apiFetch('/api/audit-write',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({event_type:'drug_interaction_override',target_table:'consultations',target_id:consult?.id,metadata:{drug:rx.medication,reason:overrideReason}})})}}}
                     disabled={!overrideReason.trim()}
                     style={{marginTop:'.375rem',background:'#DC2626',color:'white',border:'none',borderRadius:6,padding:'5px 12px',cursor:'pointer',fontSize:'.75rem',fontWeight:700,fontFamily:'Plus Jakarta Sans, sans-serif'}}>
                     Override — proceed with prescription

@@ -71,6 +71,12 @@ function AdminNavMenu({ navigate }) {
     { label: '🤖 Triage runs',    onClick: () => go('/clinician/admin/triage-runs') },
     { label: '✍️  Ops drafts',     onClick: () => go('/clinician/admin/ops-drafts') },
     { label: '🏥 Practices',      onClick: () => go('/clinician/admin/practices') },
+    { label: '📅 Appointments',   onClick: () => go('/clinician/admin/appointments') },
+    { label: '💉 Immunisations',  onClick: () => go('/clinician/admin/immunisations') },
+    { label: '💊 Drug interactions', onClick: () => go('/clinician/admin/drug-interactions') },
+    { label: '📈 PHO QI',         onClick: () => go('/clinician/admin/pho-qi') },
+    { label: '👪 Households',     onClick: () => go('/clinician/admin/households') },
+    { label: '🔔 Recall templates', onClick: () => go('/clinician/admin/recall-templates') },
     { label: 'Sign out',          onClick: signOut, danger: true },
   ]
 
