@@ -615,6 +615,212 @@ Draft the reply body. Never draft a reply that promises a refund, a specific cli
     }
   }
 
+  // One-click "send receipt + discharge summary" (2026-12-13). A huge class
+  // of patient support tickets is "I can't access my receipt" or "please
+  // email me a copy of my notes". This action finds the ticket submitter's
+  // most recent completed consult, builds a combined receipt + discharge
+  // summary email, optionally updates their patient email (common when the
+  // work inbox blocked our domain), and sends. Logs to admin_notes same as
+  // a normal reply.
+  if (req.method === 'POST' && action === 'send_receipt_discharge') {
+    if (!id) return res.status(400).json({ error: 'id required' })
+    const { updatePatientEmail = false } = req.body || {}
+
+    const { data: row, error: fetchErr } = await supabase
+      .from('patient_support_requests').select('*').eq('id', id).maybeSingle()
+    if (fetchErr || !row) return res.status(404).json({ error: 'Ticket not found' })
+    if (!row.patient_email) return res.status(400).json({ error: 'Ticket has no email to send to' })
+
+    if (!hasEmailProvider()) return res.status(500).json({ error: 'Email not configured' })
+
+    // Find the most recent completed consult that matches the ticket. Prefer
+    // an explicit consultation_id link on the ticket; otherwise match by
+    // email, then by phone. We only count 'complete' consults so we don't
+    // email a receipt for a draft.
+    let consult = null
+    if (row.consultation_id) {
+      const { data } = await supabase
+        .from('consultations')
+        .select('id, created_at, status, patient_first_name, patient_last_name, patient_email, patient_phone, payment_amount, payment_captured_amount_cents, payment_captured_txn_id, provider_display_name, is_practice, notes_final, safety_netting_text, consultation_type, is_acc')
+        .eq('id', row.consultation_id).maybeSingle()
+      if (data && !data.is_practice) consult = data
+    }
+    if (!consult && row.patient_email) {
+      const { data } = await supabase
+        .from('consultations')
+        .select('id, created_at, status, patient_first_name, patient_last_name, patient_email, patient_phone, payment_amount, payment_captured_amount_cents, payment_captured_txn_id, provider_display_name, is_practice, notes_final, safety_netting_text, consultation_type, is_acc')
+        .eq('patient_email', row.patient_email).eq('status', 'complete').eq('is_practice', false)
+        .order('created_at', { ascending: false }).limit(1)
+      if (data && data[0]) consult = data[0]
+    }
+    if (!consult && row.patient_phone) {
+      const { data } = await supabase
+        .from('consultations')
+        .select('id, created_at, status, patient_first_name, patient_last_name, patient_email, patient_phone, payment_amount, payment_captured_amount_cents, payment_captured_txn_id, provider_display_name, is_practice, notes_final, safety_netting_text, consultation_type, is_acc')
+        .eq('patient_phone', row.patient_phone).eq('status', 'complete').eq('is_practice', false)
+        .order('created_at', { ascending: false }).limit(1)
+      if (data && data[0]) consult = data[0]
+    }
+    if (!consult) return res.status(404).json({ error: 'No matching completed consult found for this ticket' })
+
+    const provider = auth.provider || {}
+    const authorName = [provider.first_name, provider.last_name].filter(Boolean).join(' ') || 'Tere Health'
+    const firstName = (consult.patient_first_name || (row.patient_name || '').split(' ')[0] || 'there')
+
+    // Receipt amount: prefer actual captured over quoted; ACC flat $25.
+    const capturedDollars = consult.payment_captured_amount_cents != null
+      ? (consult.payment_captured_amount_cents / 100)
+      : (consult.payment_amount != null ? (consult.payment_amount / 100) : null)
+    const amountDisplay = capturedDollars != null
+      ? `$${capturedDollars.toFixed(2)} NZD`
+      : (consult.is_acc ? '$25.00 NZD (ACC)' : '-')
+    const consultDate = new Date(consult.created_at).toLocaleDateString('en-NZ', { day: '2-digit', month: 'long', year: 'numeric' })
+    const receiptNo = `TER-${String(consult.id).slice(0, 8).toUpperCase()}`
+    const providerName = consult.provider_display_name || authorName
+
+    // Discharge content: pull the plan + safety-net out of the finalised note
+    // if available. Fallback to just safety_netting_text if the note parsing
+    // fails. This is patient-facing text so we deliberately keep it short and
+    // actionable rather than sending the full SOAP note.
+    let planLines = []
+    let safetyLines = []
+    try {
+      const nf = consult.notes_final
+      const parsed = typeof nf === 'string' ? JSON.parse(nf) : (nf || {})
+      const noteText = parsed.noteText || ''
+      // Extract lines after "PLAN" up to "Return precautions" or similar
+      const planMatch = noteText.match(/PLAN\s*\n([\s\S]*?)(?=\n(?:Return precautions|---|$))/i)
+      if (planMatch) {
+        planLines = planMatch[1].split('\n').map(l => l.trim()).filter(l => l && /^[0-9]+[\.\)]|^[-*]/.test(l)).map(l => l.replace(/^[0-9]+[\.\)]\s*|^[-*]\s*/, ''))
+      }
+    } catch { /* fall through to safety_netting_text only */ }
+    if (consult.safety_netting_text) {
+      safetyLines = consult.safety_netting_text.split('\n').map(l => l.replace(/^-\s*/, '').trim()).filter(Boolean)
+    }
+
+    const escHtml = (s) => String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+
+    const planHtml = planLines.length
+      ? `<p style="margin:0 0 6px"><strong>Plan on the day:</strong></p><ul style="margin:0 0 10px;padding-left:18px">${planLines.map(l => `<li>${escHtml(l)}</li>`).join('')}</ul>`
+      : ''
+    const safetyHtml = safetyLines.length
+      ? `<p style="margin:0 0 6px"><strong>Safety-net advice:</strong></p><ul style="margin:0 0 10px;padding-left:18px">${safetyLines.map(l => `<li>${escHtml(l)}</li>`).join('')}</ul>`
+      : ''
+
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"></head>
+<body style="font-family:'Helvetica Neue',Arial,sans-serif;color:#1A2A33;max-width:620px;margin:0 auto;background:#fff">
+  <div style="background:#0D2B45;padding:20px 28px"><div style="font-family:Georgia,serif;font-style:italic;color:#D4EEF0;font-size:22px">Tere Health</div></div>
+  <div style="padding:28px 28px 8px">
+    <p style="font-size:15px;margin:0 0 14px">Kia ora ${escHtml(firstName)},</p>
+    <p style="font-size:15px;line-height:1.7;color:#374151;margin:0 0 18px">
+      Thanks for getting in touch. Below is your receipt for the consultation on <strong>${consultDate}</strong> and a short summary of what we covered.
+    </p>
+  </div>
+  <div style="margin:14px 28px;padding:18px 20px;background:#F0F9FA;border:1px solid #D4EEF0;border-radius:10px">
+    <div style="font-size:11px;font-weight:700;color:#0B6E76;letter-spacing:.08em;text-transform:uppercase;margin-bottom:8px">Payment receipt</div>
+    <table style="width:100%;font-size:14px;color:#1A2A33;border-collapse:collapse">
+      <tr><td style="padding:4px 0;color:#6B7280">Receipt no</td><td style="padding:4px 0;text-align:right;font-weight:600">${receiptNo}</td></tr>
+      <tr><td style="padding:4px 0;color:#6B7280">Date of service</td><td style="padding:4px 0;text-align:right;font-weight:600">${consultDate}</td></tr>
+      <tr><td style="padding:4px 0;color:#6B7280">Provider</td><td style="padding:4px 0;text-align:right;font-weight:600">${escHtml(providerName)}</td></tr>
+      <tr><td style="padding:4px 0;color:#6B7280">Amount paid</td><td style="padding:4px 0;text-align:right;font-weight:700;font-size:16px">${amountDisplay}</td></tr>
+      ${consult.payment_captured_txn_id ? `<tr><td style="padding:4px 0;color:#6B7280">Transaction ID</td><td style="padding:4px 0;text-align:right;font-size:12px;color:#6B7280">${escHtml(consult.payment_captured_txn_id)}</td></tr>` : ''}
+    </table>
+    <div style="margin-top:10px;font-size:12px;color:#6B7280;line-height:1.5">
+      Issued by Tere Health Limited &middot; NZBN 9429053723413 &middot; Not GST-registered (medical services exempt under s21 GSTA 1985).
+    </div>
+  </div>
+  <div style="margin:18px 28px;padding:18px 20px;background:#FFFBEB;border:1px solid #FDE68A;border-radius:10px">
+    <div style="font-size:11px;font-weight:700;color:#92400E;letter-spacing:.08em;text-transform:uppercase;margin-bottom:8px">Discharge summary</div>
+    <div style="font-size:13px;line-height:1.7;color:#1A2A33">
+      ${planHtml}
+      ${safetyHtml}
+      ${!planHtml && !safetyHtml ? '<p style="margin:0 0 6px;color:#6B7280">See attached notes on the terehealth.co.nz portal for full discharge instructions.</p>' : ''}
+    </div>
+  </div>
+  <div style="padding:14px 28px 4px">
+    <p style="font-size:14px;line-height:1.7;color:#374151;margin:0 0 4px">Ngā mihi,</p>
+    <p style="font-size:14px;line-height:1.7;color:#374151;margin:0 0 20px">${escHtml(authorName)}<br><span style="color:#6B7280">Tere Health &middot; terehealth.co.nz</span></p>
+  </div>
+  <div style="background:#F8FAFC;padding:14px 28px;border-top:1px solid #E2E8F0;font-size:11px;color:#9CA3AF;line-height:1.6">
+    This email contains health information. If you are not ${escHtml(firstName)}, please delete immediately and let us know at hello@terehealth.co.nz.<br>
+    Tere Health Limited &middot; NZBN 9429053723413 &middot; In an emergency, call 111.
+  </div>
+</body></html>`
+
+    const text = `Kia ora ${firstName},
+
+Thanks for getting in touch. Below is your receipt for the consultation on ${consultDate} and a short summary of what we covered.
+
+PAYMENT RECEIPT
+Receipt no: ${receiptNo}
+Date of service: ${consultDate}
+Provider: ${providerName}
+Amount paid: ${amountDisplay}
+${consult.payment_captured_txn_id ? `Transaction ID: ${consult.payment_captured_txn_id}\n` : ''}
+Issued by Tere Health Limited. NZBN 9429053723413. Not GST-registered (medical services exempt under s21 GSTA 1985).
+
+DISCHARGE SUMMARY
+${planLines.length ? 'Plan on the day:\n' + planLines.map(l => `- ${l}`).join('\n') + '\n\n' : ''}${safetyLines.length ? 'Safety-net advice:\n' + safetyLines.map(l => `- ${l}`).join('\n') + '\n' : ''}
+Nga mihi,
+${authorName}
+Tere Health . terehealth.co.nz
+
+In an emergency, call 111.`
+
+    try {
+      await sendEmail({
+        from: 'Tere Health <hello@terehealth.co.nz>',
+        replyTo: 'hello@terehealth.co.nz',
+        to: [row.patient_email],
+        subject: `Tere Health receipt + discharge summary — ${consultDate}`,
+        html,
+        text,
+      })
+    } catch (e) {
+      console.error('[patient-support:receipt_discharge] send failed:', e)
+      return res.status(502).json({ error: 'Email send failed' })
+    }
+
+    // Optional: update the patient's stored email to the ticket email (the
+    // common case where the patient wrote in from their work inbox to tell
+    // us the one on file is blocked). Patches both the patients row (if the
+    // consult has a patient_id link) and the consultation row so future
+    // automated comms route to the new address.
+    if (updatePatientEmail && consult.patient_email !== row.patient_email) {
+      try {
+        const { data: fullConsult } = await supabase
+          .from('consultations').select('patient_id').eq('id', consult.id).maybeSingle()
+        if (fullConsult?.patient_id) {
+          await supabase.from('patients').update({ email: row.patient_email }).eq('id', fullConsult.patient_id)
+        }
+        await supabase.from('consultations').update({ patient_email: row.patient_email }).eq('id', consult.id)
+      } catch (e) {
+        console.error('[patient-support:receipt_discharge] email patch failed (non-fatal):', e.message)
+      }
+    }
+
+    // Log + progress the ticket same as a normal reply
+    const stamp = new Date().toISOString()
+    const noteEntry = `[${stamp}] ${authorName} sent receipt + discharge summary for consult ${consult.id} (${consultDate}, ${amountDisplay})${updatePatientEmail ? ' · patient email updated to ticket address' : ''}`
+    const newNotes = row.admin_notes ? `${row.admin_notes}\n\n---\n\n${noteEntry}` : noteEntry
+    const patch = {
+      admin_notes: newNotes,
+      handled_by: provider.id || row.handled_by,
+      handled_by_name: authorName,
+    }
+    if (row.status === 'new') patch.status = 'in_progress'
+    await supabase.from('patient_support_requests').update(patch).eq('id', id)
+
+    return res.status(200).json({
+      ok: true,
+      consultationId: consult.id,
+      date: consultDate,
+      amount: amountDisplay,
+      emailedTo: row.patient_email,
+      patientEmailUpdated: !!updatePatientEmail,
+    })
+  }
+
   if (req.method === 'POST' && action === 'reply') {
     if (!id) return res.status(400).json({ error: 'id required' })
     const { body: replyBody } = req.body || {}

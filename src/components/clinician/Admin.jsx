@@ -146,6 +146,33 @@ function SupportPanel() {
     setBusy(false)
   }
 
+  // One-click: find the most recent completed consult for this ticket's
+  // email/phone and email the patient a combined receipt + discharge summary.
+  // Common ticket shape ("can't get my receipt" / "notes blocked on work
+  // inbox") now resolves in a single click. The checkbox routes the ticket
+  // email back onto the patient's record so future comms land correctly.
+  async function sendReceiptAndDischarge(updatePatientEmail) {
+    if (!open) return
+    if (!window.confirm(`Send receipt + discharge summary to ${open.patient_email}?${updatePatientEmail ? '\n\nThis will ALSO update the patient\'s email on file to this address.' : ''}`)) return
+    setBusy(true)
+    try {
+      const { apiFetch } = await import('../../lib/api')
+      const r = await apiFetch(`/api/patient-support?action=send_receipt_discharge&id=${open.id}`, {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ updatePatientEmail: !!updatePatientEmail }),
+      })
+      const data = await r.json()
+      if (!r.ok) throw new Error(data.error || 'Send failed')
+      setFlash(`Sent: consult ${data.date} (${data.amount})${data.patientEmailUpdated ? ' + email updated' : ''}`)
+      setTimeout(() => setFlash(null), 4000)
+      const t = await apiFetch(`/api/patient-support?id=${open.id}`)
+      const tj = await t.json()
+      if (tj.ticket) setOpen(tj.ticket)
+      load()
+    } catch (e) { alert(e.message) }
+    setBusy(false)
+  }
+
   const card = { background:'white', borderRadius:12, padding:'1.5rem', marginBottom:'1rem', border:'1px solid #E2E8F0' }
 
   return (
@@ -251,6 +278,20 @@ function SupportPanel() {
                     title="AI drafts a reply based on the ticket + consult context. Review and edit before sending."
                     style={{ background:'#EDE9FE', border:'none', color:'#5B21B6', padding:'8px 14px', borderRadius:6, cursor: busy ? 'wait' : 'pointer', fontSize:'.8125rem', fontWeight:700 }}>
                     ✨ {busy ? '…' : 'Draft with AI'}
+                  </button>
+                  <button
+                    onClick={() => sendReceiptAndDischarge(false)}
+                    disabled={busy}
+                    title="Finds the most recent completed consult for this patient and emails a combined receipt + discharge summary. Common for billing/receipt tickets."
+                    style={{ background:'#FEF3C7', border:'none', color:'#92400E', padding:'8px 14px', borderRadius:6, cursor: busy ? 'wait' : 'pointer', fontSize:'.8125rem', fontWeight:700 }}>
+                    📎 {busy ? '…' : 'Send receipt + discharge'}
+                  </button>
+                  <button
+                    onClick={() => sendReceiptAndDischarge(true)}
+                    disabled={busy}
+                    title="Same as above AND updates the patient's email on file to this ticket's email address (use when work inbox blocks our domain)."
+                    style={{ background:'white', border:'1px solid #FDE68A', color:'#92400E', padding:'8px 12px', borderRadius:6, cursor: busy ? 'wait' : 'pointer', fontSize:'.75rem', fontWeight:600 }}>
+                    + update email on file
                   </button>
                 </div>
               </div>
