@@ -351,9 +351,13 @@ export default function WaitingRoom() {
       if (!tokens.every(t => haystack.includes(t))) continue
       if (tokens.every(t => name.includes(t))) nameHits.push(p)
       else otherHits.push(p)
-      if (nameHits.length + otherHits.length >= 40) break
+      if (nameHits.length + otherHits.length >= 80) break
     }
-    return [...nameHits, ...otherHits].slice(0, 8)
+    // Alphabetical so chain queries return stores in a stable order.
+    const byName = (a, b) => (a.premises_name || '').localeCompare(b.premises_name || '')
+    nameHits.sort(byName)
+    otherHits.sort(byName)
+    return [...nameHits, ...otherHits].slice(0, 20)
   })()
 
   async function selectPharmacy(pharmacy) {

@@ -450,9 +450,17 @@ export function PrescribeModal({ open, onClose, consult, onDone, prefill, repres
       if (!tokens.every(t => haystack.includes(t))) continue
       if (tokens.every(t => name.includes(t))) nameHits.push(p)
       else otherHits.push(p)
-      if (nameHits.length + otherHits.length >= 40) break
+      if (nameHits.length + otherHits.length >= 80) break
     }
-    return [...nameHits, ...otherHits].slice(0, 8)
+    // Sort name-match group alphabetically so a chain query like
+    // "bargain chemist" returns stores in a stable order rather than
+    // pharmacies.json iteration order (which previously hid everything
+    // past the 8th match — e.g. Papanui was position 21 of 26 Bargain
+    // Chemists and never surfaced).
+    const byName = (a, b) => (a.premises_name || '').localeCompare(b.premises_name || '')
+    nameHits.sort(byName)
+    otherHits.sort(byName)
+    return [...nameHits, ...otherHits].slice(0, 20)
   }, [medsafeList, pharmacyQuery])
 
   async function pickPharmacy(p) {

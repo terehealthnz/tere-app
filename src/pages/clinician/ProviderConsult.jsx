@@ -478,12 +478,12 @@ export default function ProviderConsult({ popupMode = false, onEnd, onCapture, c
         .map(p => ({ p, score: postcodeAffinity(extractPostcode(p.address), patientPostcode) }))
         .filter(x => x.score > 0)
         .sort((a, b) => b.score - a.score)
-      return scored.slice(0, 8).map(x => x.p)
+      return scored.slice(0, 20).map(x => x.p)
     }
 
     // With query: match on name / address / town / region, then within each
     // group prioritise pharmacies that are geographically nearer the patient
-    // (postcode affinity) so the top 8 aren't a Wellington pharmacy for a
+    // (postcode affinity) so the top results aren't a Wellington pharmacy for a
     // Marlborough patient.
     const nameHits = [], otherHits = []
     for (const p of medsafeList) {
@@ -493,14 +493,22 @@ export default function ProviderConsult({ popupMode = false, onEnd, onCapture, c
       const region  = (p.region        || '').toLowerCase()
       if (name.includes(q)) nameHits.push(p)
       else if (address.includes(q) || town.includes(q) || region.includes(q)) otherHits.push(p)
-      if (nameHits.length + otherHits.length >= 80) break
+      if (nameHits.length + otherHits.length >= 120) break
     }
+    const byName = (a, b) => (a.premises_name || '').localeCompare(b.premises_name || '')
     const rank = (p) => postcodeAffinity(extractPostcode(p.address), patientPostcode)
     if (patientPostcode) {
-      nameHits.sort((a, b) => rank(b) - rank(a))
-      otherHits.sort((a, b) => rank(b) - rank(a))
+      // Postcode affinity primary, name alphabetical as tiebreaker.
+      nameHits.sort((a, b) => rank(b) - rank(a) || byName(a, b))
+      otherHits.sort((a, b) => rank(b) - rank(a) || byName(a, b))
+    } else {
+      // No postcode: fall back to alphabetical so a chain query like
+      // "bargain chemist" returns stores in a stable, predictable order
+      // instead of pharmacies.json iteration order.
+      nameHits.sort(byName)
+      otherHits.sort(byName)
     }
-    return [...nameHits, ...otherHits].slice(0, 8)
+    return [...nameHits, ...otherHits].slice(0, 20)
   })()
 
   async function pickPharmacyForConsult(p) {

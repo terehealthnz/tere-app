@@ -1433,9 +1433,15 @@ export default function AITriage() {
       if (!tokens.every(t => haystack.includes(t))) continue
       if (tokens.every(t => name.includes(t))) nameHits.push(p)
       else otherHits.push(p)
-      if (nameHits.length + otherHits.length >= 40) break
+      if (nameHits.length + otherHits.length >= 80) break
     }
-    setPharmacyResults([...nameHits, ...otherHits].slice(0, 8))
+    // Alphabetical so a chain query like "bargain chemist" returns stores
+    // in a stable order (previously iteration order hid 13 of 26 Bargain
+    // Chemists past the cap).
+    const byName = (a, b) => (a.premises_name || '').localeCompare(b.premises_name || '')
+    nameHits.sort(byName)
+    otherHits.sort(byName)
+    setPharmacyResults([...nameHits, ...otherHits].slice(0, 20))
     setPharmacyLoading(false)
   }, [pharmacyQuery, pharmacyIndex])
 
