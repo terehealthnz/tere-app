@@ -13,6 +13,7 @@
 
 import React, { useEffect, useState, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
+import PhonePicker from '../../components/PhonePicker'
 import { apiFetch } from '../../lib/api'
 
 const NAVY = '#0D2B45'
@@ -105,7 +106,7 @@ const SECTIONS = [
     title: 'On-call SMS',
     subtitle: 'Get a text when a new patient enters the queue. Toggle also lives in the top nav so you can flip it during a shift. Only fires 08:00-20:00 NZT, rate-limited to 1 text per 10 minutes. No patient info in the SMS.',
     fields: [
-      { key: 'mobile_phone', label: 'Mobile number',   placeholder: '02x xxx xxxx' },
+      { key: 'mobile_phone', label: 'Mobile number', type: 'phone' },
       { key: 'sms_on_call',  label: 'Text me when a new patient enters the queue', type: 'checkbox' },
     ],
   },
@@ -270,6 +271,23 @@ export default function MyProfile() {
                         style={{ width: 16, height: 16, cursor: 'pointer' }}
                       />
                       <span>{f.label}{f.required && <span style={{ color: '#DC2626' }}> *</span>}</span>
+                    </label>
+                  )
+                }
+                if (f.type === 'phone') {
+                  // Country-code dropdown + local number field, same pattern as
+                  // the patient AI triage intake. Emits E.164 (e.g. +64212345678
+                  // or +14155550100) so api/_sms.js routes correctly regardless
+                  // of which country the provider is in. Replaces the old
+                  // plain text input which assumed NZ and silently misrouted
+                  // bare-digit US numbers.
+                  return (
+                    <label key={f.key} style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: '.8125rem', color: '#4B5563' }}>
+                      <span>{f.label}{f.required && <span style={{ color: '#DC2626' }}> *</span>}</span>
+                      <PhonePicker
+                        value={form[f.key] || ''}
+                        onChange={v => setForm({ ...form, [f.key]: v })}
+                      />
                     </label>
                   )
                 }
