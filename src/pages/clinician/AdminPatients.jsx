@@ -605,7 +605,7 @@ export default function AdminPatients({ embedded }) {
         <input
           value={search}
           onChange={handleSearch}
-          placeholder="Search by name, phone, email or NHI…"
+          placeholder="Search by name, DOB, address, phone, email or NHI…"
           style={{ flex: 1, minWidth: 220, padding: '.625rem .875rem', border: '1.5px solid #E2E8F0', borderRadius: 8, fontFamily: FF, fontSize: '.9rem', outline: 'none' }}
         />
         <div style={{ fontSize: '.875rem', color: '#6B7280', whiteSpace: 'nowrap' }}>
@@ -635,8 +635,14 @@ export default function AdminPatients({ embedded }) {
                 onMouseEnter={e => e.currentTarget.style.background = '#F8FAFC'}
                 onMouseLeave={e => e.currentTarget.style.background = 'none'}>
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 600, color: NAVY, fontSize: '.9375rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.first_name} {p.last_name}</div>
-                  <div style={{ fontSize: '.75rem', color: '#9CA3AF', marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.email || '—'}</div>
+                  <div
+                    title={`${p.first_name || ''} ${p.last_name || ''}`.trim()}
+                    style={{ fontWeight: 600, color: NAVY, fontSize: '.9375rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                  >{p.first_name} {p.last_name}</div>
+                  <div
+                    title={p.email || ''}
+                    style={{ fontSize: '.75rem', color: '#9CA3AF', marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                  >{p.email || '—'}</div>
                 </div>
                 <div style={{ fontSize: '.875rem', color: '#374151', alignSelf: 'center', whiteSpace: 'nowrap' }}>
                   {p.date_of_birth ? formatDob(p.date_of_birth) : '—'}

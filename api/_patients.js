@@ -188,7 +188,30 @@ export default async function handler(req, res) {
       .range(offset, offset + limit - 1)
     if (search && search.trim()) {
       const s = search.trim()
-      q = q.or(`first_name.ilike.%${s}%,last_name.ilike.%${s}%,email.ilike.%${s}%,phone.ilike.%${s}%,nhi.ilike.%${s}%`)
+      // Strip anything PostgREST's .or() parser treats as structural — comma,
+      // parens, quote — to prevent filter injection via the search term.
+      const safe = s.replace(/[,()"']/g, '')
+      // DOB match: accept YYYY-MM-DD, DD/MM/YYYY and DD/MM/YY. Any other shape
+      // falls through and only hits the text filters below.
+      let dobIso = null
+      const iso = safe.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)
+      const nz  = safe.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/)
+      if (iso) {
+        dobIso = `${iso[1]}-${String(iso[2]).padStart(2,'0')}-${String(iso[3]).padStart(2,'0')}`
+      } else if (nz) {
+        const yr = nz[3].length === 2 ? (Number(nz[3]) > 30 ? '19' + nz[3] : '20' + nz[3]) : nz[3]
+        dobIso = `${yr}-${String(nz[2]).padStart(2,'0')}-${String(nz[1]).padStart(2,'0')}`
+      }
+      const clauses = [
+        `first_name.ilike.%${safe}%`,
+        `last_name.ilike.%${safe}%`,
+        `email.ilike.%${safe}%`,
+        `phone.ilike.%${safe}%`,
+        `nhi.ilike.%${safe}%`,
+        `address.ilike.%${safe}%`,
+      ]
+      if (dobIso) clauses.push(`date_of_birth.eq.${dobIso}`)
+      q = q.or(clauses.join(','))
     }
     const { data, error, count } = await q
     if (error) { console.error('[patients] error failed:', error); return res.status(500).json({ error: 'Server error' }) }
