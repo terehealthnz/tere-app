@@ -327,26 +327,26 @@ export default function AdminSidebar({ adminTab, setAdminTab, navigate, pendingC
   if (isMobile) {
     return (
       <>
-        <div style={{
-          position: 'sticky', top: 0, zIndex: 20,
-          background: 'white', borderBottom: `1px solid ${BORDER}`,
-          padding: '8px 12px', display: 'flex', alignItems: 'center', gap: 10,
-          fontFamily: FF,
-        }}>
-          <button
-            onClick={() => setMobileOpen(true)}
-            aria-label="Open admin menu"
-            style={{
-              background: 'transparent', border: `1px solid ${BORDER}`, color: NAVY,
-              padding: '6px 12px', borderRadius: 6, cursor: 'pointer',
-              fontFamily: FF, fontSize: '.875rem', fontWeight: 600,
-              display: 'flex', alignItems: 'center', gap: 6,
-            }}
-          >
-            <span aria-hidden="true">☰</span> Menu
-          </button>
-          <span style={{ color: SUBTLE, fontSize: '.8125rem' }}>Clinic Admin</span>
-        </div>
+        {/* Floating Menu button — position:fixed overlays the content instead
+            of eating ~40px of vertical space in the flow (which was blunting
+            the main page even when the drawer was closed, 2026-12-17). */}
+        <button
+          onClick={() => setMobileOpen(true)}
+          aria-label="Open admin menu"
+          style={{
+            position: 'fixed',
+            top: 'calc(env(safe-area-inset-top, 0px) + 3.6rem + 8px)',
+            left: 8,
+            zIndex: 15,
+            background: 'white', border: `1px solid ${BORDER}`, color: NAVY,
+            padding: '6px 12px', borderRadius: 999, cursor: 'pointer',
+            fontFamily: FF, fontSize: '.875rem', fontWeight: 600,
+            display: 'flex', alignItems: 'center', gap: 6,
+            boxShadow: '0 2px 8px rgba(13,43,69,.12)',
+          }}
+        >
+          <span aria-hidden="true">☰</span> Menu
+        </button>
         {mobileOpen && (
           <div
             role="dialog"
@@ -363,7 +363,16 @@ export default function AdminSidebar({ adminTab, setAdminTab, navigate, pendingC
               style={{
                 width: 280, maxWidth: '85vw', height: '100%',
                 background: BG, boxShadow: '2px 0 18px rgba(0,0,0,.2)',
-                display: 'flex', flexDirection: 'column', fontFamily: FF, color: NAVY,
+                display: 'flex', flexDirection: 'column',
+                fontFamily: FF, color: NAVY,
+                // Clear the iOS status bar / notch so the top links aren't
+                // hidden behind it, and allow the inner content to scroll
+                // when the nav tree is taller than the viewport (previously
+                // the "Dashboard" link up top was unreachable on long lists).
+                paddingTop: 'env(safe-area-inset-top, 0px)',
+                paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+                overflowY: 'auto',
+                WebkitOverflowScrolling: 'touch',
               }}
             >
               {sidebarInner}
