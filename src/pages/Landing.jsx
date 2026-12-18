@@ -139,7 +139,7 @@ function Hero() {
               fontWeight: 700, marginBottom: '1.5rem', fontFamily: 'Plus Jakarta Sans, sans-serif',
             }}>
               <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#10B981', display: 'inline-block' }} />
-              Doctors available 8am to 8pm NZT
+              Queue open 24/7
             </div>
             <h1 style={{
               fontFamily: 'Cormorant Garamond, Georgia, serif',
