@@ -164,18 +164,11 @@ function Hero() {
                 boxShadow: '0 8px 24px rgba(249,115,22,.35)',
                 letterSpacing: '.01em',
               }}>Start consultation</a>
-              {/* Secondary CTA for the scheduled-GP flow (Phase 3 PMS). The
-                  /book route itself is runtime-gated by the server-side
-                  gp_scheduled_booking_enabled flag; if off, patients landing
-                  there see the "not yet live" screen rather than an error.
-                  Kept visually subordinate to the acute/orange CTA because
-                  most inbound traffic is still same-day care. */}
-              <Link to="/book" style={{
-                background: 'white', color: BRAND.navy, textDecoration: 'none',
-                padding: '1rem 2rem', borderRadius: 99, fontSize: '1rem', fontWeight: 700,
-                fontFamily: 'Plus Jakarta Sans, sans-serif',
-                border: `1.5px solid ${BRAND.navy}`,
-              }}>Book an appointment</Link>
+              {/* "Book an appointment" removed 2026-12-17 — Phase 3 PMS
+                  scheduled booking isn't live for public patients yet; CTA
+                  was leading to the "not yet live" screen and hurting
+                  conversion. Add back when gp_scheduled_booking_enabled
+                  flips on. */}
               <a href="#how-it-works" style={{
                 background: 'transparent', color: BRAND.navy, textDecoration: 'none',
                 padding: '1rem 2rem', borderRadius: 99, fontSize: '1rem', fontWeight: 700,
@@ -196,8 +189,11 @@ function Hero() {
               (dropped into public/doctors/). If missing, PhoneFrame renders
               a soft placeholder so the hero still lays out correctly. */}
           <div>
+            {/* rachel-thomas.jpg never shipped to public/doctors/, so
+                PhoneFrame was rendering the broken-image glyph. Dropping
+                imageSrc fires the built-in placeholder (clean navy card
+                with LIVE badge + name) until we have a portrait. */}
             <PhoneFrame
-              imageSrc="/doctors/rachel-thomas.jpg"
               name="Dr Rachel Thomas"
               credential="FACEM · Emergency medicine"
               status="LIVE"

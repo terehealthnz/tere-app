@@ -71,12 +71,14 @@ export default function PhoneFrame({
             }}
           />
         ) : (
+          // Placeholder when no portrait is supplied: a soft navy gradient so
+          // the LIVE badge + name strap still read as a "phone on a call"
+          // instead of showing a broken-image glyph or the developer-only
+          // "Add portrait" hint that used to live here. 2026-12-17.
           <div style={{
             position: 'absolute', inset: 0,
-            background: 'linear-gradient(135deg, #334155, #1E293B)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            color: '#94A3B8', fontSize: '.875rem', fontFamily: 'Plus Jakarta Sans, sans-serif',
-          }}>Add {imageSrc || 'portrait'}</div>
+            background: 'linear-gradient(135deg, #1E293B 0%, #0D2B45 100%)',
+          }} />
         )}
 
         {/* LIVE badge — top left, dark pill with a green dot. Mirrors the

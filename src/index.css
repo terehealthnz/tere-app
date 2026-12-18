@@ -286,7 +286,9 @@ body.a11y-high-contrast ::selection { background: #000; color: #fff; }
 
 /* Landing hero: two-column grid on desktop (text + phone frame). Below
    900px drops to single column so the phone stacks below the copy on
-   mobile rather than squishing both. 2026-12-06. */
+   mobile rather than squishing both. 2026-12-06.
+   nth-child(4) targets the CTA button row (badge, h1, p, buttons, fineprint)
+   so the stacked buttons centre under the copy on mobile. 2026-12-17. */
 @media (max-width: 900px) {
   .landing-hero-grid {
     grid-template-columns: 1fr !important;
@@ -296,7 +298,17 @@ body.a11y-high-contrast ::selection { background: #000; color: #fff; }
   .landing-hero-grid > div:first-child {
     text-align: center !important;
   }
-  .landing-hero-grid > div:first-child > div:nth-child(3) {
+  .landing-hero-grid > div:first-child > div:nth-child(4) {
     justify-content: center;
+  }
+}
+
+/* Compliance block on Landing: two-column (copy + credential chips) on
+   desktop, single-column on mobile. The 260px minmax was forcing the chip
+   column off the right edge on 390px phones. 2026-12-17. */
+@media (max-width: 760px) {
+  .compliance-grid {
+    grid-template-columns: 1fr !important;
+    gap: 1.5rem !important;
   }
 }
