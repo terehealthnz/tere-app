@@ -189,11 +189,8 @@ function Hero() {
               (dropped into public/doctors/). If missing, PhoneFrame renders
               a soft placeholder so the hero still lays out correctly. */}
           <div>
-            {/* rachel-thomas.jpg never shipped to public/doctors/, so
-                PhoneFrame was rendering the broken-image glyph. Dropping
-                imageSrc fires the built-in placeholder (clean navy card
-                with LIVE badge + name) until we have a portrait. */}
             <PhoneFrame
+              imageSrc="/doctors/rachel-thomas.jpg"
               name="Dr Rachel Thomas"
               credential="FACEM · Emergency medicine"
               status="LIVE"
@@ -286,6 +283,10 @@ function Compliance() {
             fontFamily: 'Cormorant Garamond, Georgia, serif',
             fontSize: 'clamp(1.5rem, 3vw, 2rem)',
             margin: '0 0 .75rem', lineHeight: 1.15,
+            // Global h2 rule in index.css sets color: var(--navy). That's
+            // unreadable on this dark-green panel. Override explicitly so
+            // the heading matches the rest of the white-on-green copy.
+            color: BRAND.cream,
           }}>
             Qualified, registered,<br />accountable.
           </h2>
@@ -520,7 +521,7 @@ function FAQ() {
           Common questions
         </h2>
         <p style={{ fontSize: '1rem', color: '#374151', textAlign: 'center', marginBottom: '2.5rem', fontFamily: 'Plus Jakarta Sans, sans-serif' }}>
-          Still unsure? <a href="mailto:terehealthnz@gmail.com" style={{ color: BRAND.teal, textDecoration: 'underline', fontWeight: 600 }}>Email us</a>
+          Still unsure? <a href="mailto:hello@terehealth.co.nz" style={{ color: BRAND.teal, textDecoration: 'underline', fontWeight: 600 }}>Email us</a>
         </p>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '.75rem' }}>
           {faqs.map((faq, i) => (
@@ -552,7 +553,7 @@ function Footer() {
     <footer style={{ background: BRAND.navy, padding: '2.5rem 1.5rem', textAlign: 'center' }}>
       <div style={{ fontFamily: 'Cormorant Garamond, Georgia, serif', fontStyle: 'italic', color: '#D4EEF0', fontSize: '1.3rem', marginBottom: '.75rem' }}>Tere Health</div>
       <div style={{ fontSize: '.75rem', color: 'rgba(255,255,255,.55)', fontFamily: 'Plus Jakarta Sans, sans-serif', marginBottom: '1.25rem' }}>
-        Tere Health Limited · Aotearoa New Zealand · <a href="mailto:terehealthnz@gmail.com" style={{ color: '#D4EEF0', textDecoration: 'underline' }}>terehealthnz@gmail.com</a>
+        Tere Health Limited · Aotearoa New Zealand · <a href="mailto:hello@terehealth.co.nz" style={{ color: '#D4EEF0', textDecoration: 'underline' }}>hello@terehealth.co.nz</a>
       </div>
       <div style={{ display: 'flex', gap: '1.25rem', justifyContent: 'center', marginBottom: '1.25rem', flexWrap: 'wrap' }}>
         {[['Privacy', '/privacy'], ['Terms', '/terms'], ['My record', '/patient/portal'], ['Complaints', '/complaints'], ['Accessibility', '/accessibility'], ['Careers', '/careers'], ['Employers', '/employers'], ['About', '/corporate']].map(([label, href]) => (
