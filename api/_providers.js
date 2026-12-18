@@ -377,7 +377,35 @@ export default async function handler(req, res) {
       })
       if (upErr) { console.error('[providers] Upload failed:', upErr); return res.status(500).json({ error: 'Upload failed' }) }
       const { data: { publicUrl } } = supabase.storage.from('signatures').getPublicUrl(path)
-      return res.status(200).json({ url: publicUrl })
+      // Persist the new URL on the providers row. Without this, the storage
+      // file exists but prescriptions/contracts still use the old (or NULL)
+      // signature_url and the UI appears to have "lost" the save.
+      const { data: prev, error: prevErr } = await supabase
+        .from('providers').select('signature_url').eq('id', targetId).maybeSingle()
+      if (prevErr) { console.error('[providers] prev signature read failed:', prevErr) }
+      const { error: updErr } = await supabase
+        .from('providers').update({ signature_url: publicUrl }).eq('id', targetId)
+      if (updErr) {
+        console.error('[providers] signature_url write failed:', updErr)
+        // Try not to leave the orphan file behind if the DB write failed.
+        await supabase.storage.from('signatures').remove([path]).catch(() => {})
+        return res.status(500).json({ error: 'Failed to save signature' })
+      }
+      // Fire-and-forget cleanup of the previous signature file in storage so
+      // the bucket doesn't accumulate every version a provider has ever drawn.
+      if (prev?.signature_url) {
+        const marker = '/signatures/'
+        const idx = prev.signature_url.indexOf(marker)
+        if (idx >= 0) {
+          const oldPath = prev.signature_url.slice(idx + marker.length)
+          supabase.storage.from('signatures').remove([oldPath]).catch(e => {
+            console.warn('[providers] prev signature cleanup failed:', e?.message || e)
+          })
+        }
+      }
+      // Return both keys so legacy callers reading `url` keep working and
+      // the current client reading `signature_url` sees the new URL.
+      return res.status(200).json({ signature_url: publicUrl, url: publicUrl })
     }
 
     if (!auth.provider?.is_admin) {
