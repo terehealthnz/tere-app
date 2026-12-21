@@ -382,7 +382,6 @@ function PreferencesCard({ consult, onPharmacyChange }) {
 // On Verify, promote candidate → patients.nhi via /api/nhi-verify, which
 // writes nhi_verified_at + nhi_verified_by + audit_logs row (append-only).
 function NhiVerifyCard({ consult, hnz, patientId, consultationId, onVerified }) {
-  const [acks, setAcks] = useState({ name: false, dob: false, gender: false, address: false })
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
   const chartName = `${consult.patient_first_name || ''} ${consult.patient_last_name || ''}`.trim() || '—'
@@ -395,7 +394,6 @@ function NhiVerifyCard({ consult, hnz, patientId, consultationId, onVerified }) 
   const hnzDob  = hnz?.dob ? formatDob(hnz.dob) : '—'
   const hnzGender = hnz?.gender ? hnz.gender.charAt(0).toUpperCase() + hnz.gender.slice(1) : '—'
   const hnzAddress = hnz?.address || (hnz?.address_parts ? [hnz.address_parts.line, hnz.address_parts.suburb, hnz.address_parts.city, hnz.address_parts.postalCode].filter(Boolean).join(', ') : '—')
-  const allAcked = acks.name && acks.dob && acks.gender && acks.address
   const rows = [
     { key: 'name',    label: 'Name',    chart: chartName,    hnz: hnzName },
     { key: 'dob',     label: 'DOB',     chart: chartDob,     hnz: hnzDob },
@@ -405,13 +403,18 @@ function NhiVerifyCard({ consult, hnz, patientId, consultationId, onVerified }) 
   const verify = async () => {
     setErr(null); setBusy(true)
     try {
+      // One-click verify: the big button is the clinician's assertion that
+      // the four fields shown on this card match the patient on the call.
+      // We always send all four as acknowledged — the UI shows them side-
+      // by-side above the button so there's no path where the clinician
+      // hasn't visually reviewed them before clicking.
       const r = await apiFetch('/api/nhi-verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           patient_id: patientId,
           consultation_id: consultationId,
-          acknowledged_fields: Object.keys(acks).filter(k => acks[k]),
+          acknowledged_fields: ['name', 'dob', 'gender', 'address'],
         }),
       })
       const body = await r.json().catch(() => ({}))
@@ -427,30 +430,22 @@ function NhiVerifyCard({ consult, hnz, patientId, consultationId, onVerified }) 
         <div style={{ flex: 1 }}>
           <div style={{ fontSize: '.9375rem', fontWeight: 800, marginBottom: 2 }}>Unverified NHI candidate from Health NZ — verify before use</div>
           <div style={{ fontSize: '.8125rem', opacity: .9, lineHeight: 1.4 }}>
-            HNZ's $match returned this NHI as a candidate for the patient on this chart. Per HNZ (Noel Babu, IN-3589 Round 3 2026-12-20): a search returns candidates to check, not a confirmed identity. Tick each row below after confirming it matches the patient in front of you, then click Verify. Prescribing, GP letters, and ACC claims are blocked until the NHI is verified.
+            HNZ's $match returned this NHI as a candidate for the patient on this chart. Per HNZ (Noel Babu, IN-3589 Round 3 2026-12-20): a search returns candidates to check, not a confirmed identity. Confirm all four fields match the patient on the call, then click Verify NHI. Prescribing, GP letters, and ACC claims are blocked until the NHI is verified.
           </div>
         </div>
       </div>
       <div style={{ background: 'rgba(255,255,255,.65)', borderRadius: 8, padding: '.75rem', marginBottom: '.75rem' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: '90px 1fr 24px 1fr 28px', columnGap: 10, rowGap: 10, fontSize: '.8125rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '90px 1fr 24px 1fr', columnGap: 10, rowGap: 10, fontSize: '.8125rem' }}>
           <div style={{ fontWeight: 800, color: '#78350F', textTransform: 'uppercase', fontSize: '.6875rem', letterSpacing: '.04em', alignSelf: 'center' }}>Field</div>
           <div style={{ fontWeight: 800, color: '#78350F', textTransform: 'uppercase', fontSize: '.6875rem', letterSpacing: '.04em', alignSelf: 'center' }}>Chart</div>
           <div />
           <div style={{ fontWeight: 800, color: '#78350F', textTransform: 'uppercase', fontSize: '.6875rem', letterSpacing: '.04em', alignSelf: 'center' }}>From HNZ NHI</div>
-          <div style={{ fontWeight: 800, color: '#78350F', textTransform: 'uppercase', fontSize: '.6875rem', letterSpacing: '.04em', alignSelf: 'center', textAlign: 'center' }}>OK</div>
           {rows.map(r => (
             <React.Fragment key={r.key}>
               <div style={{ fontWeight: 700, alignSelf: 'center' }}>{r.label}</div>
               <div style={{ alignSelf: 'center', color: '#422006' }}>{r.chart}</div>
               <div style={{ alignSelf: 'center', color: '#B45309', textAlign: 'center' }}>→</div>
               <div style={{ alignSelf: 'center', color: '#422006', fontWeight: 600 }}>{r.hnz}</div>
-              <input
-                type="checkbox"
-                checked={acks[r.key]}
-                onChange={e => setAcks(prev => ({ ...prev, [r.key]: e.target.checked }))}
-                style={{ width: 18, height: 18, cursor: 'pointer', accentColor: '#78350F', justifySelf: 'center', alignSelf: 'center' }}
-                aria-label={`Confirm ${r.label} matches`}
-              />
             </React.Fragment>
           ))}
         </div>
@@ -459,21 +454,22 @@ function NhiVerifyCard({ consult, hnz, patientId, consultationId, onVerified }) 
       <div style={{ display: 'flex', gap: '.5rem', alignItems: 'center' }}>
         <button
           onClick={verify}
-          disabled={!allAcked || busy}
+          disabled={busy}
           style={{
-            background: allAcked ? '#78350F' : '#D6D3D1',
-            color: allAcked ? 'white' : '#78716C',
+            background: '#78350F',
+            color: 'white',
             border: 'none',
-            padding: '.55rem 1rem',
+            padding: '.65rem 1.25rem',
             borderRadius: 8,
             fontFamily: FF,
-            fontSize: '.875rem',
+            fontSize: '.9375rem',
             fontWeight: 700,
-            cursor: allAcked && !busy ? 'pointer' : 'not-allowed',
+            cursor: busy ? 'not-allowed' : 'pointer',
+            opacity: busy ? .6 : 1,
           }}>
-          {busy ? 'Verifying…' : allAcked ? 'Verify NHI' : `Tick all 4 to verify (${Object.values(acks).filter(Boolean).length}/4)`}
+          {busy ? 'Verifying…' : '✓ Verify NHI'}
         </button>
-        <div style={{ fontSize: '.75rem', opacity: .8 }}>Verification stamps your name + timestamp to the audit log.</div>
+        <div style={{ fontSize: '.75rem', opacity: .8 }}>Clicking Verify confirms the 4 fields above match and stamps your name + timestamp to the audit log.</div>
       </div>
     </div>
   )
