@@ -443,7 +443,15 @@ function NhiVerifyCard({ consult, hnz, patientId, consultationId, onVerified }) 
     } catch (e) { setErr(e.message || 'Request failed') }
     finally { setBusy(false) }
   }
-  const verify = () => call({ acknowledged_fields: ['name', 'dob', 'gender', 'address'] })
+  const mismatchedKeys = rows.filter(r => !r.matches).map(r => r.key)
+  const verify = () => call({
+    acknowledged_fields: ['name', 'dob', 'gender', 'address'],
+    // Clinician confirms despite drift. Server audit will capture which
+    // fields the clinician accepted as different (common legitimate
+    // reasons: address change, name change via marriage/deed poll, HNZ
+    // not yet updated).
+    mismatched_fields_accepted: mismatchedKeys,
+  })
   const reject = () => call({ action: 'reject', reason: anyMismatch ? 'fields_do_not_match' : 'clinician_rejected' })
   return (
     <div data-tere-nhi-verify-card style={{ background: '#FEF3C7', color: '#78350F', border: '1px solid #FBBF24', borderRadius: 8, padding: '1rem', marginBottom: '.75rem' }}>
@@ -473,8 +481,8 @@ function NhiVerifyCard({ consult, hnz, patientId, consultationId, onVerified }) 
           })}
         </div>
         {anyMismatch && (
-          <div style={{ marginTop: 10, fontSize: '.8125rem', color: '#991B1B', fontWeight: 700 }}>
-            {mismatchCount} of 4 fields do not match. Do NOT verify — click "Not the correct NHI" instead.
+          <div style={{ marginTop: 10, fontSize: '.8125rem', color: '#991B1B', fontWeight: 600, lineHeight: 1.4 }}>
+            {mismatchCount} of 4 fields differ from HNZ. Legitimate reasons exist (patient moved, married, HNZ not yet updated). Confirm identity with the patient on the call — if it's the same person, Verify anyway (the mismatched fields are captured in the audit log). If it's not the patient, click "Not the correct NHI".
           </div>
         )}
       </div>
@@ -482,20 +490,20 @@ function NhiVerifyCard({ consult, hnz, patientId, consultationId, onVerified }) 
       <div style={{ display: 'flex', gap: '.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
         <button
           onClick={verify}
-          disabled={busy || anyMismatch}
+          disabled={busy}
           style={{
-            background: anyMismatch ? '#D6D3D1' : '#78350F',
-            color: anyMismatch ? '#78716C' : 'white',
+            background: '#78350F',
+            color: 'white',
             border: 'none',
             padding: '.65rem 1.25rem',
             borderRadius: 8,
             fontFamily: FF,
             fontSize: '.9375rem',
             fontWeight: 700,
-            cursor: (busy || anyMismatch) ? 'not-allowed' : 'pointer',
+            cursor: busy ? 'not-allowed' : 'pointer',
             opacity: busy ? .6 : 1,
           }}>
-          {busy ? 'Working…' : '✓ Verify NHI'}
+          {busy ? 'Working…' : (anyMismatch ? '✓ Verify (despite differences)' : '✓ Verify NHI')}
         </button>
         <button
           onClick={reject}
@@ -515,7 +523,7 @@ function NhiVerifyCard({ consult, hnz, patientId, consultationId, onVerified }) 
           ✗ Not the correct NHI
         </button>
         <div style={{ fontSize: '.75rem', opacity: .8, flex: 1, minWidth: 200 }}>
-          Verify confirms the 4 fields match. Reject discards the HNZ candidate and audit-logs the rejection. Both stamp your name + timestamp.
+          Verify stamps your name + timestamp. Reject discards the candidate + audit-logs the rejection. Both actions are append-only.
         </div>
       </div>
     </div>
@@ -1076,6 +1084,15 @@ export default function ClinicianPatient() {
           <ProviderConsult
             popupMode
             consultationId={id}
+            nhiVerificationPending={Boolean(
+              nhiCheck?.verification &&
+              !nhiCheck.verification.nhi_verified_at &&
+              (consult?.patient_nhi || nhiCheck?.hnz || nhiCheck.verification.nhi_candidate)
+            )}
+            onJumpToVerify={() => {
+              const el = document.querySelector('[data-tere-nhi-verify-card]')
+              if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+            }}
             onEnd={(result) => {
               setActiveCall(null)
               // Complete Encounter clicked in post-call overlay → open the

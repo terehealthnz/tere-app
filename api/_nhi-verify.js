@@ -38,7 +38,7 @@ export default async function handler(req, res) {
   const auth = await guardProvider(req, res)
   if (!auth) return
 
-  const { patient_id, consultation_id, acknowledged_fields, action, reason } = req.body || {}
+  const { patient_id, consultation_id, acknowledged_fields, action, reason, mismatched_fields_accepted } = req.body || {}
   if (!patient_id) return res.status(400).json({ error: 'patient_id required' })
 
   const supabase = admin()
@@ -101,6 +101,7 @@ export default async function handler(req, res) {
 
   const candidateData = patient.nhi_candidate_data || {}
 
+  const mismatchAccepted = Array.isArray(mismatched_fields_accepted) ? mismatched_fields_accepted : []
   const snapshot = {
     name:    candidateData.name || null,
     dob:     candidateData.dob || null,
@@ -109,6 +110,12 @@ export default async function handler(req, res) {
     verified_at: now,
     verified_by: auth.providerId,
     acknowledged_fields: ack,
+    // IN-3589 Round 3 (Noel Babu 2026-12-20): clinician may legitimately
+    // verify despite HNZ drift (patient moved, married, HNZ record
+    // out of date). Capture which fields the clinician accepted as
+    // different so the audit trail shows "clinician verified despite
+    // address mismatch" — makes any after-the-fact review trivial.
+    mismatched_fields_accepted: mismatchAccepted,
   }
 
   const { data: updated, error: updateErr } = await supabase

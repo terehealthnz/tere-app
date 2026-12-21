@@ -194,13 +194,13 @@ export default function EncounterActionBar({
             padding: '1.5rem', fontFamily: 'Plus Jakarta Sans, sans-serif',
             boxShadow: '0 20px 50px rgba(0,0,0,.25)',
           }}>
-            <div style={{ fontSize: '1.125rem', fontWeight: 800, color: NAVY, marginBottom: '.5rem' }}>
-              Verify the NHI before completing
+            <div style={{ fontSize: '1.125rem', fontWeight: 800, color: '#991B1B', marginBottom: '.5rem' }}>
+              NHI verification required before completing
             </div>
             <div style={{ fontSize: '.875rem', color: '#374151', lineHeight: 1.5, marginBottom: '1rem' }}>
-              Health NZ requires a clinician to confirm the HNZ candidate matches the patient (name, DOB, gender, primary residential address) before the NHI is attached. If the patient is still on the call, verify now; otherwise you can complete and the NHI will stay unverified on the record.
+              Health NZ requires a clinician to either verify or reject the HNZ NHI candidate against the patient (name, DOB, gender, address) before the consult can be completed. You cannot complete the encounter until you've acted on the Verify NHI card.
             </div>
-            <div style={{ display: 'flex', gap: '.5rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: '.5rem', justifyContent: 'flex-end' }}>
               <button
                 onClick={() => {
                   setNhiReminderOpen(false)
@@ -208,30 +208,10 @@ export default function EncounterActionBar({
                 }}
                 style={{
                   background: NAVY, color: 'white', border: 'none',
-                  padding: '.55rem 1rem', borderRadius: 8, fontFamily: 'inherit',
-                  fontSize: '.875rem', fontWeight: 700, cursor: 'pointer',
+                  padding: '.6rem 1.25rem', borderRadius: 8, fontFamily: 'inherit',
+                  fontSize: '.9375rem', fontWeight: 700, cursor: 'pointer',
                 }}>
-                Go to Verify card
-              </button>
-              <button
-                onClick={() => {
-                  setNhiReminderOpen(false)
-                  // Continue the existing complete flow (ACC gate if needed, then fire).
-                  if (needsAccConfirmation(consult) && !isPractice) {
-                    setAccGateOpen(true)
-                    return
-                  }
-                  fire('complete_encounter', () => {
-                    if (typeof onComplete === 'function') onComplete()
-                    else navigate(`/provider/notes/${consultationId}`)
-                  })
-                }}
-                style={{
-                  background: 'white', color: '#6B7280', border: '1px solid #D1D5DB',
-                  padding: '.55rem 1rem', borderRadius: 8, fontFamily: 'inherit',
-                  fontSize: '.875rem', fontWeight: 600, cursor: 'pointer',
-                }}>
-                Complete anyway
+                Go to Verify NHI card →
               </button>
             </div>
           </div>

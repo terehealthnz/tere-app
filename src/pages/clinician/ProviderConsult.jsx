@@ -309,7 +309,7 @@ function VitalsRow({ vitals }) {
   )
 }
 
-export default function ProviderConsult({ popupMode = false, onEnd, onCapture, consultationId: propConsultationId } = {}) {
+export default function ProviderConsult({ popupMode = false, onEnd, onCapture, consultationId: propConsultationId, nhiVerificationPending = false, onJumpToVerify } = {}) {
   const params = useParams()
   const navigate = useNavigate()
   const id = propConsultationId || params.id
@@ -1172,6 +1172,8 @@ export default function ProviderConsult({ popupMode = false, onEnd, onCapture, c
             <EncounterActionBar
               consultationId={id}
               hideCall
+              nhiVerificationPending={nhiVerificationPending}
+              onJumpToVerify={onJumpToVerify}
               onNoAnswer={() => { setCallComplete(false); if (typeof onEnd === 'function') onEnd() }}
               onComplete={() => { if (typeof onEnd === 'function') onEnd({ complete: true, actions, transcript: transcript || '', callNotes }) }}
             />
@@ -1343,6 +1345,8 @@ export default function ProviderConsult({ popupMode = false, onEnd, onCapture, c
             <EncounterActionBar
               consultationId={id}
               hideCall
+              nhiVerificationPending={nhiVerificationPending}
+              onJumpToVerify={onJumpToVerify}
               onNoAnswer={() => { setCallComplete(false); finishSession('/provider') }}
               onComplete={() => {
                 // In popupMode the parent (ClinicianPatient) owns the notes
