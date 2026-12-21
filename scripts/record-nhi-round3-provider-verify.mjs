@@ -97,6 +97,16 @@ async function runScenario(browser, sc) {
   page.on('pageerror', e => { out.notes.push(`pageerror: ${String(e.message || e).slice(0, 200)}`) })
 
   try {
+    // Set practice_mode=1 BEFORE navigating — sandbox consults
+    // (is_practice=TRUE) are filtered out of the normal queue and
+    // /api/consultations returns 404 unless the session sees itself in
+    // practice mode. We land once on any /clinician path, inject the flag,
+    // then navigate to the chart. See src/components/clinician/
+    // PracticeModeBanner.jsx for how the UI toggle does the same thing.
+    await page.goto(`${PROD}/clinician`, { waitUntil: 'networkidle', timeout: 60000 })
+    await page.evaluate(() => {
+      try { sessionStorage.setItem('practice_mode', '1') } catch {}
+    })
     await page.goto(`${PROD}/clinician/patient/${encodeURIComponent(sc.consult)}`, { waitUntil: 'networkidle', timeout: 60000 })
     await page.locator('text=Patient information').first().waitFor({ state: 'visible', timeout: 45000 })
     await sleep(PACE_MS)
