@@ -135,6 +135,20 @@ export default async function handler(req, res) {
         verification: patientVerification,
       })
     }
+    // Clinician previously rejected a candidate for this patient
+    // (fetched_at is set but candidate columns are null → the Not the
+    // correct NHI action cleared them). Don't re-run $match on this
+    // refresh cycle — HNZ will keep returning the same wrong candidate.
+    // Force=1 bypass lets an admin retry explicitly.
+    const recentlyRejected = patientVerification?.nhi_candidate_fetched_at && !patientVerification?.nhi_candidate
+    if (!force && recentlyRejected) {
+      return res.status(200).json({
+        ok: true, enabled: true, source: 'rejected',
+        reason: 'candidate_previously_rejected',
+        fetched_at: patientVerification.nhi_candidate_fetched_at,
+        verification: patientVerification,
+      })
+    }
     // (B) try live demographic $match
     if (!consult.patient_first_name || !consult.patient_dob || !consult.patient_id) {
       return res.status(200).json({

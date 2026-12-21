@@ -1744,6 +1744,26 @@ export default function ClinicianPatient() {
               a demographic $match returns candidates to check against the
               patient, not a confirmed identity. Minimum verification is
               name + DOB + gender + primary residential address. */}
+          {nhiCheck?.source === 'rejected' && !nhiCheck?.deceased && (
+            <div style={{ background: '#F3F4F6', color: '#374151', border: '1px solid #D1D5DB', borderRadius: 8, padding: '.6rem .9rem', marginBottom: '.75rem', fontSize: '.8125rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '.75rem' }}>
+              <div>
+                <strong>HNZ NHI candidate rejected</strong> — the previous HNZ match was not the correct patient. Record stays without an NHI. Prescribing and GP letters can proceed; the chart will re-check HNZ on force-refresh.
+              </div>
+              <button
+                onClick={() => {
+                  setNhiBusy(true)
+                  apiFetch(`/api/nhi-refresh?consultationId=${encodeURIComponent(id)}&force=1`, { method: 'POST' })
+                    .then(r => r.ok ? r.json() : null)
+                    .then(j => { if (j && j.ok) setNhiCheck(j) })
+                    .catch(() => {})
+                    .finally(() => setNhiBusy(false))
+                }}
+                disabled={nhiBusy}
+                style={{ background: 'white', border: '1px solid #D1D5DB', color: '#374151', padding: '4px 10px', borderRadius: 6, fontFamily: FF, fontSize: '.75rem', fontWeight: 700, cursor: nhiBusy ? 'not-allowed' : 'pointer' }}>
+                {nhiBusy ? '…' : 'Re-check HNZ'}
+              </button>
+            </div>
+          )}
           {nhiCheck?.hnz && consult.patient_id && nhiCheck?.verification && !nhiCheck.verification.nhi_verified_at && !nhiCheck?.deceased && (
             <NhiVerifyCard
               consult={consult}

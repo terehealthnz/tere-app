@@ -68,7 +68,12 @@ export default async function handler(req, res) {
       .update({
         nhi_candidate:            null,
         nhi_candidate_data:       null,
-        nhi_candidate_fetched_at: null,
+        // IMPORTANT: keep nhi_candidate_fetched_at set so nhi-refresh
+        // treats the row as "we asked HNZ, clinician rejected the result,
+        // don't re-populate with the same wrong candidate on next chart
+        // refresh". The sentinel (fetched_at non-null + candidate null)
+        // is the "rejected" state. A force=1 refresh bypasses it.
+        nhi_candidate_fetched_at: now,
         updated_at:               now,
       })
       .eq('id', patient_id)
