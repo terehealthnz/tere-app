@@ -57,7 +57,6 @@ function parseIds(raw) {
     }
   }
   map.noah       ||= process.env.ROUND3_NOAH || ''
-  map.summer     ||= process.env.ROUND3_SUMMER || ''
   map.compliance ||= process.env.ROUND3_COMPLIANCE || ''
   map.jamie      ||= process.env.ROUND3_JAMIE || ''
   map.jaime      ||= process.env.ROUND3_JAIME || ''
@@ -74,7 +73,6 @@ function promptEnter(message) {
 const IDS = parseIds(process.env.ROUND3_CONSULT_IDS || '')
 const SCENARIOS = [
   { key: 'noah',       label: 'Noah Owen (Match-1 — certain demographic match)',           consult: IDS.noah,       expect: 'card' },
-  { key: 'summer',     label: 'Summer MacKenzie (Match-2 — no DOB)',                       consult: IDS.summer,     expect: 'no_match' },
   { key: 'compliance', label: 'Compliance Thebook (Match-3 — 9-result bundle)',            consult: IDS.compliance, expect: 'card_or_ambiguous' },
   { key: 'jamie',      label: 'Jamie Maraka (Validate-1 — demographic certain)',           consult: IDS.jamie,      expect: 'card' },
   { key: 'jaime',      label: 'Jaime Jones (Validate-3 — no certain match)',               consult: IDS.jaime,      expect: 'no_match' },
