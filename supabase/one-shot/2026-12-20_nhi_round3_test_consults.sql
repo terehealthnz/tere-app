@@ -1,31 +1,60 @@
 -- IN-3589 Round 3 (Noel Babu 2026-12-20) evidence capture.
 --
--- Seeds 3 fresh sandbox consults for the HNZ test personas used in the
--- NHI compliance pack (Match-1 Noah Owen, Validate-1 Jamie Maraka,
--- Match-3 Compliance Thebook). Each consult:
---   - patient_first_name / patient_last_name / patient_dob / patient_address
---     populated with the HNZ test persona values
---   - patient_nhi NULL (critical — the Verify NHI card only renders when
---     no NHI is stamped; the chart's own nhi-refresh then fires the
---     server-side demographic $match using patient_first_name + dob +
---     address and stashes a candidate for the clinician to verify)
---   - patient_id linked to a fresh patients row with nhi NULL AND
---     nhi_verified_at NULL
---   - is_practice = TRUE (sandbox-flagged — no outbound, no billing)
---   - status = 'waiting' + consultation_type = 'video' to match the shape
---     used by api/_admin-nhi-sandbox-seed.js (known-working insert)
+-- Idempotent: re-use existing patient rows if they exist (name + dob
+-- uniqueness via patients_identity_idx), otherwise create them. Always
+-- reset the patient's NHI state so the Verify NHI card renders on the
+-- chart: nhi NULL, candidate NULL, nhi_verified_at NULL.
 --
--- Returns a 3-row result set with the consult IDs + env-var line, so the
--- IDs are visible in the Supabase SQL editor Results pane (DO-block
--- RAISE NOTICE output is swallowed by the editor UI).
+-- Then insert 3 fresh sandbox consults linked to those patient rows.
+-- The chart's own nhi-refresh fires at open, runs server-side $match
+-- against HNZ with the stored demographics, and stashes a candidate for
+-- the clinician to verify with one click.
+--
+-- Returns a 3-row result set with the consult IDs + chart URLs.
 
-WITH new_patients AS (
-  INSERT INTO patients (id, first_name, last_name, date_of_birth, phone, email, is_practice, created_at, updated_at)
+-- 1. Ensure the 3 persona patient rows exist, with clean NHI state.
+--    Reset NHI fields to NULL regardless so the Verify card can render.
+WITH personas (first_name, last_name, dob, phone, email, sex) AS (
   VALUES
-    (gen_random_uuid(), 'Noah',       'Owen',     '1949-10-30', '+6421234567', 'round3+noah@sandbox.tere.co.nz',       TRUE, now(), now()),
-    (gen_random_uuid(), 'Jamie',      'Maraka',   '1977-08-25', '+6421234568', 'round3+jamie@sandbox.tere.co.nz',      TRUE, now(), now()),
-    (gen_random_uuid(), 'Compliance', 'Thebook',  '2003-07-03', '+6421234569', 'round3+compliance@sandbox.tere.co.nz', TRUE, now(), now())
-  RETURNING id, first_name, last_name, date_of_birth, phone, email
+    ('Noah'::text,       'Owen'::text,     '1949-10-30'::date, '+6421234567'::text, 'round3+noah@sandbox.tere.co.nz'::text,       'male'::text),
+    ('Jamie',            'Maraka',         '1977-08-25'::date, '+6421234568',       'round3+jamie@sandbox.tere.co.nz',            'female'),
+    ('Compliance',       'Thebook',        '2003-07-03'::date, '+6421234569',       'round3+compliance@sandbox.tere.co.nz',       'female')
+),
+inserted AS (
+  INSERT INTO patients (id, first_name, last_name, date_of_birth, phone, email, is_practice, created_at, updated_at)
+  SELECT gen_random_uuid(), p.first_name, p.last_name, p.dob, p.phone, p.email, TRUE, now(), now()
+  FROM personas p
+  WHERE NOT EXISTS (
+    SELECT 1 FROM patients q
+    WHERE lower(q.first_name) = lower(p.first_name)
+      AND lower(q.last_name)  = lower(p.last_name)
+      AND q.date_of_birth     = p.dob
+  )
+  RETURNING id, first_name, last_name, date_of_birth
+),
+reset AS (
+  -- For the 3 personas, clear NHI + candidate + verified state so the
+  -- chart will show the Verify card on next open.
+  UPDATE patients
+     SET nhi                      = NULL,
+         nhi_candidate            = NULL,
+         nhi_candidate_data       = NULL,
+         nhi_candidate_fetched_at = NULL,
+         nhi_verified_at          = NULL,
+         nhi_verified_by          = NULL,
+         nhi_verification_source  = NULL,
+         nhi_verified_snapshot    = NULL,
+         gender_nhi               = NULL,
+         updated_at               = now()
+   WHERE (lower(first_name), lower(last_name), date_of_birth) IN (
+     ('noah',       'owen',     '1949-10-30'::date),
+     ('jamie',      'maraka',   '1977-08-25'::date),
+     ('compliance', 'thebook',  '2003-07-03'::date)
+   )
+   RETURNING id, first_name, last_name, date_of_birth
+),
+all_personas AS (
+  SELECT id AS patient_id, first_name, last_name, date_of_birth AS dob FROM reset
 ),
 new_consults AS (
   INSERT INTO consultations (
@@ -36,33 +65,31 @@ new_consults AS (
   )
   SELECT
     gen_random_uuid(),
-    p.id,
+    ap.patient_id,
     TRUE,
     'waiting',
     'video',
     NULL,
-    p.first_name,
-    p.last_name,
-    p.date_of_birth,
+    ap.first_name,
+    ap.last_name,
+    ap.dob,
     '12 Test Street, Picton 7220',
-    p.phone,
-    p.email,
-    CASE p.first_name WHEN 'Noah' THEN 'male' ELSE 'female' END,
-    'IN-3589 Round 3 — provider verify flow capture (' || p.first_name || ' ' || p.last_name || ')',
+    CASE ap.first_name WHEN 'Noah' THEN '+6421234567' WHEN 'Jamie' THEN '+6421234568' ELSE '+6421234569' END,
+    'round3+' || lower(ap.first_name) || '@sandbox.tere.co.nz',
+    CASE ap.first_name WHEN 'Noah' THEN 'male' ELSE 'female' END,
+    'IN-3589 Round 3 — provider verify flow capture (' || ap.first_name || ' ' || ap.last_name || ')',
     now(), now()
-  FROM new_patients p
-  RETURNING id AS consult_id, patient_id, patient_first_name
+  FROM all_personas ap
+  RETURNING id AS consult_id, patient_first_name
 )
 SELECT
-  LOWER(
-    CASE patient_first_name
-      WHEN 'Noah' THEN 'noah'
-      WHEN 'Jamie' THEN 'jamie'
-      WHEN 'Compliance' THEN 'compliance'
-    END
-  ) AS key,
+  LOWER(CASE patient_first_name
+    WHEN 'Noah' THEN 'noah'
+    WHEN 'Jamie' THEN 'jamie'
+    WHEN 'Compliance' THEN 'compliance'
+  END) AS key,
   patient_first_name AS persona,
-  consult_id,
+  consult_id::text AS consult_id,
   '/clinician/patient/' || consult_id AS chart_url
 FROM new_consults
 ORDER BY CASE patient_first_name
