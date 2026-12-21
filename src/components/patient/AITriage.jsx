@@ -772,78 +772,18 @@ export default function AITriage() {
         advanceToStep('pharmacy', stamped)
         return
       }
-      setTereTyping(true)
-      try {
-        const res = await apiFetch('/api/nhi-lookup', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            // no nhi → server does demographic-only $match
-            patientName:    stamped.patient_name,
-            patientDob:     stamped.patient_dob_raw,
-            // Silent second-factor: server compares HNZ's stored address
-            // to what we already collected. If postcode/suburb/city
-            // matches, confidence='high' and we skip the confirmation.
-            patientAddress: stamped.patient_address || '',
-            // Per-patient-session ID for HNZ correlation (IN-3589).
-            sessionId: sessionStorage.getItem('tere_session_id') || undefined,
-          }),
-        })
-        const body = await res.json().catch(() => ({}))
-        setTereTyping(false)
-        // Endpoint disabled (no HNZ creds yet) → skip silently.
-        if (body.enabled === false) { advanceToStep('pharmacy', stamped); return }
-        // Discovery-mode match with NHI hidden (IN-3589 fix): HNZ found a
-        // unique record for this patient but the NHI is never returned to
-        // the anonymous browser to avoid the name+DOB-fishing risk Noel
-        // flagged 26 Sept. Confirm identity in-app + advance without
-        // stashing an NHI client-side. Provider or admin can attach the
-        // NHI later via the authenticated Admin NHI Lookup surface.
-        if (body.matched && body.display?.nhi_hidden) {
-          setMessages(prev => [...prev, { role:'tere', text:'✓ Identity confirmed with Health New Zealand.' }])
-          advanceToStep('pharmacy', stamped)
-          return
-        }
-        if (body.matched && body.display?.nhi) {
-          const withDisplay = {
-            ...stamped,
-            patient_nhi:              body.display.nhi,
-            nhi_display_name:         body.display?.name || stamped.patient_name,
-            nhi_display_dob:          body.display?.dob  || stamped.patient_dob_raw,
-            nhi_auto_matched:         true,
-            nhi_matched_fields:       body.matched_fields || ['name', 'dob'],
-            nhi_confidence:           body.confidence || 'medium',
-          }
-          setData(withDisplay)
-          if (body.confidence === 'high') {
-            // Name+DOB+address all match → strong enough to skip the
-            // circular "is that you?" prompt. Show a brief chat bubble
-            // so the patient knows verification happened, then proceed.
-            const factors = (body.matched_fields || []).join(', ')
-            setMessages(prev => [...prev, { role:'tere', text:`✓ Identity confirmed with Health New Zealand (matched: ${factors}). NHI on file: ${body.display.nhi}.` }])
-            advanceToStep('pharmacy', withDisplay)
-          } else {
-            // Only name+DOB matched — weaker signal, ask the patient
-            // to confirm before we trust it.
-            advanceToStep('nhi_confirm', withDisplay)
-          }
-          return
-        }
-        // Deceased match → hard stop for BOTH NHI-attach and the whole
-        // consult flow. IN-3589 Round 3 item #8 (Noel Babu 2026-12-20): a
-        // deceased patient must not be able to complete the chat and
-        // reach payment/booking. The old behaviour here was to silently
-        // advance to pharmacy; the manual-NHI path below (~line 895) has
-        // always halted correctly, so this just brings the demographic
-        // path into parity with it.
-        if (body.reason === 'deceased') { advanceToStep('nhi_deceased_halt', stamped); return }
-        // No unique match → fall through to legacy manual entry.
-        advanceToStep('nhi', stamped)
-      } catch {
-        setTereTyping(false)
-        // Any lookup failure → fall through to manual entry.
-        advanceToStep('nhi', stamped)
-      }
+      // IN-3589 Round 3 (Noel Babu 2026-12-20): triage no longer fires the
+      // demographic $match against HNZ. HNZ's position is that $match
+      // should be clinician-initiated (GP-receptionist pattern) against an
+      // authenticated HPI-CPN'd userid, not triggered indirectly by an
+      // anonymous patient typing into a chat. We advance straight to the
+      // manual-NHI step — if the patient knows their NHI they can enter it
+      // (patient self-identification is a validate flow, inside scope).
+      // Otherwise the clinician does the demographic $match server-side at
+      // chart open via /api/nhi-refresh and presents the candidate in the
+      // Verify NHI card for the provider to confirm with the patient on
+      // the call before the NHI is attached.
+      advanceToStep('nhi', stamped)
       return
     }
 

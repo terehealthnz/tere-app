@@ -90,7 +90,6 @@ export default async function handler(req, res) {
     .maybeSingle()
   if (fetchErr) { console.error('[nhi-refresh] fetch failed:', fetchErr); return res.status(500).json({ error: 'Server error' }) }
   if (!consult) return res.status(404).json({ error: 'Consultation not found' })
-  if (!consult.patient_nhi) return res.status(200).json({ ok: true, enabled: false, reason: 'no_nhi_on_consult' })
 
   // Pull the patient-level verification state so the response can tell the
   // chart whether to render the yellow "Unverified NHI candidate from HNZ —
@@ -103,10 +102,82 @@ export default async function handler(req, res) {
   if (consult.patient_id) {
     const { data: pt } = await supabase
       .from('patients')
-      .select('id, nhi_verified_at, nhi_verified_by, nhi_verification_source, nhi_verified_snapshot, gender_nhi, preferred_name')
+      .select('id, nhi_verified_at, nhi_verified_by, nhi_verification_source, nhi_verified_snapshot, gender_nhi, preferred_name, nhi_candidate, nhi_candidate_data, nhi_candidate_fetched_at')
       .eq('id', consult.patient_id)
       .maybeSingle()
     patientVerification = pt || null
+  }
+
+  // No NHI on the consult itself. Two paths from here:
+  //   A. Patient row already has a candidate from a previous nhi-refresh
+  //      (fetched_at within STALE_MS). Return it so the Verify card can
+  //      render without another HNZ call.
+  //   B. No candidate yet. Try a demographic $match server-side using
+  //      consult.patient_* fields, stash the result as a candidate on the
+  //      patient row, and return it. IN-3589 Round 3 (Noel Babu 2026-12-20):
+  //      this is the bridge that makes the triage demographic-match flow
+  //      usable end-to-end — the NHI never touches the browser during
+  //      triage, but the clinician still has a candidate to verify when
+  //      they open the chart.
+  if (!consult.patient_nhi) {
+    // (A) cached candidate still fresh → short-circuit
+    const candCachedAt = patientVerification?.nhi_candidate_fetched_at
+      ? new Date(patientVerification.nhi_candidate_fetched_at).getTime() : 0
+    if (!force && patientVerification?.nhi_candidate && patientVerification.nhi_candidate_data && (Date.now() - candCachedAt) < STALE_MS) {
+      return res.status(200).json({
+        ok: true,
+        cached: true,
+        enabled: true,
+        source: 'candidate',
+        candidate_nhi: patientVerification.nhi_candidate,
+        hnz: patientVerification.nhi_candidate_data,
+        fetched_at: patientVerification.nhi_candidate_fetched_at,
+        verification: patientVerification,
+      })
+    }
+    // (B) try live demographic $match
+    if (!consult.patient_first_name || !consult.patient_dob || !consult.patient_id) {
+      return res.status(200).json({
+        ok: true, enabled: true, source: 'none',
+        reason: 'insufficient_demographics_for_match',
+        verification: patientVerification,
+      })
+    }
+    const matchRes = await _demographicMatch({
+      firstName: consult.patient_first_name,
+      lastName:  consult.patient_last_name || '',
+      dob:       consult.patient_dob,
+      address:   consult.patient_address || '',
+      providerId: auth.providerId,
+    })
+    if (!matchRes.ok) {
+      return res.status(200).json({
+        ok: true, enabled: true, source: 'none',
+        reason: matchRes.reason || 'match_unavailable',
+        verification: patientVerification,
+      })
+    }
+    // Persist the candidate on the patient row so subsequent nhi-refresh
+    // calls serve it from cache and the Verify card has data to render.
+    const nowIso = new Date().toISOString()
+    await supabase
+      .from('patients')
+      .update({
+        nhi_candidate:            matchRes.nhi,
+        nhi_candidate_data:       matchRes.hnz,
+        nhi_candidate_fetched_at: nowIso,
+      })
+      .eq('id', consult.patient_id)
+    return res.status(200).json({
+      ok: true,
+      cached: false,
+      enabled: true,
+      source: 'match',
+      candidate_nhi: matchRes.nhi,
+      hnz: matchRes.hnz,
+      fetched_at: nowIso,
+      verification: { ...(patientVerification || {}), nhi_candidate: matchRes.nhi, nhi_candidate_data: matchRes.hnz, nhi_candidate_fetched_at: nowIso },
+    })
   }
 
   // Serve cache if fresh (unless force=1). Keeps HNZ load off repeat consult-
@@ -278,5 +349,121 @@ function _parseFhirPatient(r) {
     deceased: r.deceasedBoolean === true || Boolean(r.deceasedDateTime),
     address,
     address_parts: { line, postalCode: home.postalCode || null, city: home.city || null, suburb: home.district || null },
+  }
+}
+
+// Provider-initiated demographic $match + GET Patient/{nhi}. Used by the
+// "no NHI on consult" branch at the top of handler() so the chart has a
+// candidate to show in the Verify card without ever having fired an HNZ
+// call from the patient's anonymous browser (IN-3589 Round 3, 2026-12-20).
+//
+// Only returns ok: true for a unique certain match (exactly one candidate
+// in the Bundle). Anything else (zero hits, multiple hits, 4xx) returns
+// ok: false with a reason the chart can show as an info banner.
+function _parseNzAddr(raw) {
+  if (!raw) return null
+  const s = String(raw).trim()
+  const pc = s.match(/\b(\d{4})\b/)
+  const postalCode = pc ? pc[1] : null
+  const parts = s.split(',').map(x => x.trim()).filter(Boolean)
+    .filter(x => !/^\d{4}$/.test(x))
+    .filter(x => !/^new zealand$/i.test(x))
+  const line = parts[0] || null
+  const city = parts.length > 1 ? parts[parts.length - 1] : null
+  return { line, city, postalCode }
+}
+
+async function _demographicMatch({ firstName, lastName, dob, address, providerId }) {
+  const token = await _getToken()
+  if (!token) return { ok: false, reason: 'lookup_unavailable' }
+  const base = (process.env.NHI_FHIR_BASE || process.env.NHI_BASE_URL || '').replace(/\/+$/, '')
+  if (!base) return { ok: false, reason: 'lookup_unavailable' }
+
+  const { randomUUID } = await import('node:crypto')
+  const corrId = randomUUID()
+  const userid = `tere-provider-${providerId || 'unknown'}`
+
+  const givenParts = String(firstName || '').trim().split(/\s+/).filter(Boolean)
+  const addr = _parseNzAddr(address)
+  const patient = {
+    resourceType: 'Patient',
+    name: [{ family: lastName || undefined, given: givenParts.length ? givenParts : undefined }],
+    birthDate: String(dob).slice(0, 10),
+  }
+  if (addr && (addr.line || addr.city || addr.postalCode)) {
+    patient.address = [{
+      use: 'home',
+      line: addr.line ? [addr.line] : undefined,
+      city: addr.city || undefined,
+      postalCode: addr.postalCode || undefined,
+      country: 'NZ',
+    }]
+  }
+
+  const matchBody = {
+    resourceType: 'Parameters',
+    parameter: [
+      { name: 'resource', resource: patient },
+      { name: 'onlyCertainMatches', valueBoolean: false },
+    ],
+  }
+
+  const mRes = await globalThis.fetch(`${base}/Patient/$match`, {
+    method: 'POST',
+    headers: {
+      Authorization:      `Bearer ${token}`,
+      Accept:             'application/fhir+json',
+      'Content-Type':     'application/fhir+json',
+      'x-api-key':        process.env.NHI_CLIENT_ID,
+      userid,
+      'X-Correlation-Id': corrId,
+      'User-Agent':       'TereHealth/1.0 (server; NHI FHIR proxy)',
+    },
+    body: JSON.stringify(matchBody),
+  })
+  const mText = await mRes.text()
+  let mFhir = null; try { mFhir = JSON.parse(mText) } catch {}
+  if (!mRes.ok) {
+    if (mRes.status === 429) return { ok: false, reason: 'rate_limited' }
+    return { ok: false, reason: 'match_failed', status: mRes.status }
+  }
+  const entries = (mFhir?.resourceType === 'Bundle') ? (mFhir.entry || []) : []
+  if (entries.length === 0) return { ok: false, reason: 'no_match' }
+  if (entries.length > 1) return { ok: false, reason: 'ambiguous', count: entries.length }
+  const discoveredNhi = entries[0]?.resource?.id
+  if (!discoveredNhi) return { ok: false, reason: 'match_missing_id' }
+
+  // $match response is redacted. GET Patient/{nhi} for full demographics
+  // so the Verify card has gender + address to compare against.
+  const gRes = await globalThis.fetch(`${base}/Patient/${encodeURIComponent(discoveredNhi)}`, {
+    headers: {
+      Authorization:      `Bearer ${token}`,
+      Accept:             'application/fhir+json',
+      'x-api-key':        process.env.NHI_CLIENT_ID,
+      userid,
+      'X-Correlation-Id': corrId,
+      'User-Agent':       'TereHealth/1.0 (server; NHI FHIR proxy)',
+    },
+  })
+  const gText = await gRes.text()
+  let gFhir = null; try { gFhir = JSON.parse(gText) } catch {}
+  if (!gRes.ok || !gFhir) return { ok: false, reason: 'patient_get_failed', status: gRes.status }
+
+  const parsed = _parseFhirPatient(gFhir)
+  if (!parsed) return { ok: false, reason: 'parse_failed' }
+  // Deceased candidate — surface so the clinician sees it and the chart's
+  // existing deceased banner can block prescribing/referrals.
+  return {
+    ok: true,
+    nhi: discoveredNhi,
+    deceased: parsed.deceased,
+    hnz: {
+      name:           parsed.name,
+      preferred_name: parsed.preferred_name,
+      dob:            parsed.dob,
+      gender:         parsed.gender,
+      address:        parsed.address,
+      address_parts:  parsed.address_parts,
+    },
   }
 }

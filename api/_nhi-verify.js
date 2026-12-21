@@ -103,6 +103,19 @@ export default async function handler(req, res) {
     .single()
   if (updateErr) { console.error('[nhi-verify] update failed:', updateErr); return res.status(500).json({ error: 'Server error' }) }
 
+  // Promote the verified NHI onto the current consultation too, so every
+  // downstream endpoint that stamps consult.patient_nhi onto outbound
+  // artefacts (prescriptions, GP letters, ACC, record-forward) picks up
+  // the verified value immediately without waiting for a page refresh.
+  if (consultation_id) {
+    const { error: cErr } = await supabase
+      .from('consultations')
+      .update({ patient_nhi: patient.nhi_candidate })
+      .eq('id', consultation_id)
+      .is('patient_nhi', null)  // only stamp if not already set — don't clobber
+    if (cErr) console.warn('[nhi-verify] consult stamp failed:', cErr.message)
+  }
+
   // Append-only audit event. audit_logs has delete/update triggers so an
   // attacker with service_role can't rewrite the trail later. Schema shape
   // matches api/_audit.js: event_type + provider_id + consultation_id +

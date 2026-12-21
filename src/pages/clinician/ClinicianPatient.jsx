@@ -421,7 +421,7 @@ function NhiVerifyCard({ consult, hnz, patientId, consultationId, onVerified }) 
     finally { setBusy(false) }
   }
   return (
-    <div style={{ background: '#FEF3C7', color: '#78350F', border: '1px solid #FBBF24', borderRadius: 8, padding: '1rem', marginBottom: '.75rem' }}>
+    <div data-tere-nhi-verify-card style={{ background: '#FEF3C7', color: '#78350F', border: '1px solid #FBBF24', borderRadius: 8, padding: '1rem', marginBottom: '.75rem' }}>
       <div style={{ display: 'flex', alignItems: 'start', gap: '.75rem', marginBottom: '.75rem' }}>
         <div style={{ fontSize: '1.5rem' }}>⚠</div>
         <div style={{ flex: 1 }}>
@@ -2866,6 +2866,20 @@ export default function ClinicianPatient() {
           <EncounterActionBar
             consultationId={id}
             consult={consult}
+            // IN-3589 Round 3: remind the provider to verify the HNZ NHI
+            // candidate against the patient on the call before closing.
+            // Pending = the consult/patient has an NHI (or a server-stashed
+            // candidate from a provider-initiated $match) and the clinician
+            // hasn't yet ticked the 4-field compare.
+            nhiVerificationPending={Boolean(
+              nhiCheck?.verification &&
+              !nhiCheck.verification.nhi_verified_at &&
+              (consult.patient_nhi || nhiCheck?.hnz || nhiCheck.verification.nhi_candidate)
+            )}
+            onJumpToVerify={() => {
+              const el = document.querySelector('[data-tere-nhi-verify-card]')
+              if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+            }}
             onCall={async (channel) => {
               setCallError(null)
               // DO NOT call unlock() here. It PATCHes status='waiting' +
