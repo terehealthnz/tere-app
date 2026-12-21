@@ -428,10 +428,7 @@ function NhiVerifyCard({ consult, hnz, patientId, consultationId, onVerified }) 
       <div style={{ display: 'flex', alignItems: 'start', gap: '.75rem', marginBottom: '.75rem' }}>
         <div style={{ fontSize: '1.5rem' }}>⚠</div>
         <div style={{ flex: 1 }}>
-          <div style={{ fontSize: '.9375rem', fontWeight: 800, marginBottom: 2 }}>Unverified NHI candidate from Health NZ — verify before use</div>
-          <div style={{ fontSize: '.8125rem', opacity: .9, lineHeight: 1.4 }}>
-            HNZ's $match returned this NHI as a candidate for the patient on this chart. Per HNZ (Noel Babu, IN-3589 Round 3 2026-12-20): a search returns candidates to check, not a confirmed identity. Confirm all four fields match the patient on the call, then click Verify NHI. Prescribing, GP letters, and ACC claims are blocked until the NHI is verified.
-          </div>
+          <div style={{ fontSize: '.9375rem', fontWeight: 800 }}>Unverified NHI candidate from Health NZ — verify before use</div>
         </div>
       </div>
       <div style={{ background: 'rgba(255,255,255,.65)', borderRadius: 8, padding: '.75rem', marginBottom: '.75rem' }}>
