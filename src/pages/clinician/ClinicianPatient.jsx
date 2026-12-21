@@ -394,35 +394,57 @@ function NhiVerifyCard({ consult, hnz, patientId, consultationId, onVerified }) 
   const hnzDob  = hnz?.dob ? formatDob(hnz.dob) : '—'
   const hnzGender = hnz?.gender ? hnz.gender.charAt(0).toUpperCase() + hnz.gender.slice(1) : '—'
   const hnzAddress = hnz?.address || (hnz?.address_parts ? [hnz.address_parts.line, hnz.address_parts.suburb, hnz.address_parts.city, hnz.address_parts.postalCode].filter(Boolean).join(', ') : '—')
+  // Field-level comparison for red-highlighting obvious mismatches. Tolerant
+  // normalisers: name lowercases + strips punctuation + sorts tokens so
+  // ordering doesn't false-positive; DOB compares the Y-M-D segments only;
+  // gender compares first letter; address checks if any significant token
+  // from one appears in the other (street/suburb/city).
+  const normName = (s) => String(s || '').toLowerCase().replace(/[^a-z\s]/g, '').split(/\s+/).filter(Boolean).sort().join(' ')
+  const normDob  = (s) => String(s || '').match(/\d{4}-\d{2}-\d{2}/)?.[0] || String(s || '').replace(/\s+/g, ' ').trim()
+  const normGender = (s) => (String(s || '').toLowerCase().trim()[0] || '')
+  const normAddrTokens = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(t => t.length >= 4)
+  const addrMatch = (a, b) => {
+    const at = new Set(normAddrTokens(a))
+    const bt = normAddrTokens(b)
+    if (at.size === 0 || bt.length === 0) return false
+    return bt.some(t => at.has(t))
+  }
   const rows = [
-    { key: 'name',    label: 'Name',    chart: chartName,    hnz: hnzName },
-    { key: 'dob',     label: 'DOB',     chart: chartDob,     hnz: hnzDob },
-    { key: 'gender',  label: 'Gender',  chart: chartGender,  hnz: hnzGender },
-    { key: 'address', label: 'Address', chart: chartAddress, hnz: hnzAddress },
+    {
+      key: 'name',    label: 'Name',    chart: chartName,    hnz: hnzName,
+      matches: normName(chartName) === normName(hnzName),
+    },
+    {
+      key: 'dob',     label: 'DOB',     chart: chartDob,     hnz: hnzDob,
+      matches: normDob(consult.patient_dob) === normDob(hnz?.dob),
+    },
+    {
+      key: 'gender',  label: 'Gender',  chart: chartGender,  hnz: hnzGender,
+      matches: normGender(consult.patient_sex) === normGender(hnz?.gender),
+    },
+    {
+      key: 'address', label: 'Address', chart: chartAddress, hnz: hnzAddress,
+      matches: addrMatch(chartAddress, hnzAddress),
+    },
   ]
-  const verify = async () => {
+  const mismatchCount = rows.filter(r => !r.matches).length
+  const anyMismatch = mismatchCount > 0
+  const call = async (body) => {
     setErr(null); setBusy(true)
     try {
-      // One-click verify: the big button is the clinician's assertion that
-      // the four fields shown on this card match the patient on the call.
-      // We always send all four as acknowledged — the UI shows them side-
-      // by-side above the button so there's no path where the clinician
-      // hasn't visually reviewed them before clicking.
       const r = await apiFetch('/api/nhi-verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          patient_id: patientId,
-          consultation_id: consultationId,
-          acknowledged_fields: ['name', 'dob', 'gender', 'address'],
-        }),
+        body: JSON.stringify({ patient_id: patientId, consultation_id: consultationId, ...body }),
       })
-      const body = await r.json().catch(() => ({}))
-      if (!r.ok || !body.ok) throw new Error(body.message || body.error || `HTTP ${r.status}`)
-      if (onVerified) onVerified(body.patient)
-    } catch (e) { setErr(e.message || 'Verify failed') }
+      const j = await r.json().catch(() => ({}))
+      if (!r.ok || !j.ok) throw new Error(j.message || j.error || `HTTP ${r.status}`)
+      if (onVerified) onVerified(j.patient || null)
+    } catch (e) { setErr(e.message || 'Request failed') }
     finally { setBusy(false) }
   }
+  const verify = () => call({ acknowledged_fields: ['name', 'dob', 'gender', 'address'] })
+  const reject = () => call({ action: 'reject', reason: anyMismatch ? 'fields_do_not_match' : 'clinician_rejected' })
   return (
     <div data-tere-nhi-verify-card style={{ background: '#FEF3C7', color: '#78350F', border: '1px solid #FBBF24', borderRadius: 8, padding: '1rem', marginBottom: '.75rem' }}>
       <div style={{ display: 'flex', alignItems: 'start', gap: '.75rem', marginBottom: '.75rem' }}>
@@ -432,30 +454,56 @@ function NhiVerifyCard({ consult, hnz, patientId, consultationId, onVerified }) 
         </div>
       </div>
       <div style={{ background: 'rgba(255,255,255,.65)', borderRadius: 8, padding: '.75rem', marginBottom: '.75rem' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: '90px 1fr 24px 1fr', columnGap: 10, rowGap: 10, fontSize: '.8125rem' }}>
-          <div style={{ fontWeight: 800, color: '#78350F', textTransform: 'uppercase', fontSize: '.6875rem', letterSpacing: '.04em', alignSelf: 'center' }}>Field</div>
-          <div style={{ fontWeight: 800, color: '#78350F', textTransform: 'uppercase', fontSize: '.6875rem', letterSpacing: '.04em', alignSelf: 'center' }}>Chart</div>
+        <div style={{ display: 'grid', gridTemplateColumns: '90px 1fr 24px 1fr', columnGap: 10, rowGap: 4, fontSize: '.8125rem' }}>
+          <div style={{ fontWeight: 800, color: '#78350F', textTransform: 'uppercase', fontSize: '.6875rem', letterSpacing: '.04em', alignSelf: 'center', paddingBottom: 6 }}>Field</div>
+          <div style={{ fontWeight: 800, color: '#78350F', textTransform: 'uppercase', fontSize: '.6875rem', letterSpacing: '.04em', alignSelf: 'center', paddingBottom: 6 }}>Chart</div>
           <div />
-          <div style={{ fontWeight: 800, color: '#78350F', textTransform: 'uppercase', fontSize: '.6875rem', letterSpacing: '.04em', alignSelf: 'center' }}>From HNZ NHI</div>
-          {rows.map(r => (
-            <React.Fragment key={r.key}>
-              <div style={{ fontWeight: 700, alignSelf: 'center' }}>{r.label}</div>
-              <div style={{ alignSelf: 'center', color: '#422006' }}>{r.chart}</div>
-              <div style={{ alignSelf: 'center', color: '#B45309', textAlign: 'center' }}>→</div>
-              <div style={{ alignSelf: 'center', color: '#422006', fontWeight: 600 }}>{r.hnz}</div>
-            </React.Fragment>
-          ))}
+          <div style={{ fontWeight: 800, color: '#78350F', textTransform: 'uppercase', fontSize: '.6875rem', letterSpacing: '.04em', alignSelf: 'center', paddingBottom: 6 }}>From HNZ NHI</div>
+          {rows.map(r => {
+            const bg = r.matches ? 'transparent' : '#FEE2E2'
+            const fg = r.matches ? '#422006' : '#991B1B'
+            return (
+              <React.Fragment key={r.key}>
+                <div style={{ fontWeight: 700, alignSelf: 'center', background: bg, padding: '6px 8px', borderRadius: 6, color: fg }}>{r.label}</div>
+                <div style={{ alignSelf: 'center', color: fg, background: bg, padding: '6px 8px', borderRadius: 6 }}>{r.chart}</div>
+                <div style={{ alignSelf: 'center', color: r.matches ? '#B45309' : '#991B1B', textAlign: 'center', fontWeight: 700 }}>{r.matches ? '→' : '≠'}</div>
+                <div style={{ alignSelf: 'center', color: fg, background: bg, padding: '6px 8px', borderRadius: 6, fontWeight: 600 }}>{r.hnz}</div>
+              </React.Fragment>
+            )
+          })}
         </div>
+        {anyMismatch && (
+          <div style={{ marginTop: 10, fontSize: '.8125rem', color: '#991B1B', fontWeight: 700 }}>
+            {mismatchCount} of 4 fields do not match. Do NOT verify — click "Not the correct NHI" instead.
+          </div>
+        )}
       </div>
       {err && <div style={{ color: '#991B1B', fontSize: '.8125rem', marginBottom: '.5rem' }}>{err}</div>}
-      <div style={{ display: 'flex', gap: '.5rem', alignItems: 'center' }}>
+      <div style={{ display: 'flex', gap: '.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
         <button
           onClick={verify}
+          disabled={busy || anyMismatch}
+          style={{
+            background: anyMismatch ? '#D6D3D1' : '#78350F',
+            color: anyMismatch ? '#78716C' : 'white',
+            border: 'none',
+            padding: '.65rem 1.25rem',
+            borderRadius: 8,
+            fontFamily: FF,
+            fontSize: '.9375rem',
+            fontWeight: 700,
+            cursor: (busy || anyMismatch) ? 'not-allowed' : 'pointer',
+            opacity: busy ? .6 : 1,
+          }}>
+          {busy ? 'Working…' : '✓ Verify NHI'}
+        </button>
+        <button
+          onClick={reject}
           disabled={busy}
           style={{
-            background: '#78350F',
-            color: 'white',
-            border: 'none',
+            background: anyMismatch ? '#DC2626' : 'white',
+            color: anyMismatch ? 'white' : '#991B1B',
+            border: `1.5px solid ${anyMismatch ? '#DC2626' : '#FCA5A5'}`,
             padding: '.65rem 1.25rem',
             borderRadius: 8,
             fontFamily: FF,
@@ -464,9 +512,11 @@ function NhiVerifyCard({ consult, hnz, patientId, consultationId, onVerified }) 
             cursor: busy ? 'not-allowed' : 'pointer',
             opacity: busy ? .6 : 1,
           }}>
-          {busy ? 'Verifying…' : '✓ Verify NHI'}
+          ✗ Not the correct NHI
         </button>
-        <div style={{ fontSize: '.75rem', opacity: .8 }}>Clicking Verify confirms the 4 fields above match and stamps your name + timestamp to the audit log.</div>
+        <div style={{ fontSize: '.75rem', opacity: .8, flex: 1, minWidth: 200 }}>
+          Verify confirms the 4 fields match. Reject discards the HNZ candidate and audit-logs the rejection. Both stamp your name + timestamp.
+        </div>
       </div>
     </div>
   )

@@ -38,22 +38,8 @@ export default async function handler(req, res) {
   const auth = await guardProvider(req, res)
   if (!auth) return
 
-  const { patient_id, consultation_id, acknowledged_fields } = req.body || {}
+  const { patient_id, consultation_id, acknowledged_fields, action, reason } = req.body || {}
   if (!patient_id) return res.status(400).json({ error: 'patient_id required' })
-
-  // The clinician must have ticked all 4 fields in the compare card. Belt-
-  // and-braces: the UI disables the Verify button until the provider has
-  // confirmed each row, but we re-check server-side so a direct API call
-  // can't short-circuit the policy.
-  const required = ['name', 'dob', 'gender', 'address']
-  const ack = Array.isArray(acknowledged_fields) ? acknowledged_fields : []
-  const missing = required.filter(f => !ack.includes(f))
-  if (missing.length) {
-    return res.status(400).json({
-      error: 'incomplete_verification',
-      message: `Clinician must confirm all 4 fields before verify: ${missing.join(', ')} outstanding`,
-    })
-  }
 
   const supabase = admin()
 
@@ -66,11 +52,54 @@ export default async function handler(req, res) {
   if (!patient) return res.status(404).json({ error: 'Patient not found' })
 
   if (!patient.nhi_candidate || !patient.nhi_candidate_data) {
-    return res.status(400).json({ error: 'no_candidate', message: 'No NHI candidate to verify. Re-run the HNZ lookup first.' })
+    return res.status(400).json({ error: 'no_candidate', message: 'No NHI candidate to reject or verify. Re-run the HNZ lookup first.' })
+  }
+
+  // IN-3589 Round 3: clinician rejected the candidate because the 4-field
+  // compare obviously didn't match the patient in front of them. Clear the
+  // candidate off the patient row + audit-log the rejection. Nothing is
+  // promoted to patients.nhi, so downstream flows stay NHI-less.
+  const now = new Date().toISOString()
+  if (action === 'reject') {
+    const rejectedNhi = patient.nhi_candidate
+    const rejectedData = patient.nhi_candidate_data
+    const { error: rejErr } = await supabase
+      .from('patients')
+      .update({
+        nhi_candidate:            null,
+        nhi_candidate_data:       null,
+        nhi_candidate_fetched_at: null,
+        updated_at:               now,
+      })
+      .eq('id', patient_id)
+    if (rejErr) { console.error('[nhi-verify] reject update failed:', rejErr); return res.status(500).json({ error: 'Server error' }) }
+    await supabase.from('audit_logs').insert({
+      event_type:      'nhi_candidate_rejected',
+      provider_id:     auth.providerId,
+      consultation_id: consultation_id || null,
+      patient_ref:     rejectedNhi,
+      metadata: {
+        patient_id,
+        rejected_nhi: rejectedNhi,
+        rejected_candidate_snapshot: rejectedData,
+        reason: reason || 'fields_do_not_match',
+      },
+    }).then(({ error }) => { if (error) console.warn('[nhi-verify] reject audit insert failed:', error.message) })
+    return res.status(200).json({ ok: true, action: 'rejected', patient_id })
+  }
+
+  // Default action is 'verify' — require the 4-field acknowledgement.
+  const required = ['name', 'dob', 'gender', 'address']
+  const ack = Array.isArray(acknowledged_fields) ? acknowledged_fields : []
+  const missing = required.filter(f => !ack.includes(f))
+  if (missing.length) {
+    return res.status(400).json({
+      error: 'incomplete_verification',
+      message: `Clinician must confirm all 4 fields before verify: ${missing.join(', ')} outstanding`,
+    })
   }
 
   const candidateData = patient.nhi_candidate_data || {}
-  const now = new Date().toISOString()
 
   const snapshot = {
     name:    candidateData.name || null,
