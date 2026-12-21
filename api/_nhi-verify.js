@@ -1,0 +1,127 @@
+// POST /api/nhi-verify
+//
+// Clinician explicitly confirms an HNZ NHI candidate matches the patient
+// in front of them. Noel Babu (IN-3589 Round 3, 2026-12-20): HNZ's position
+// is that a demographic $match returns candidates to check against the
+// patient, not a confirmed identity. The clinician must eyeball at least
+// name + DOB + gender + primary residential address before the NHI is
+// treated as attached.
+//
+// Body: { patient_id, consultation_id?, acknowledged_fields: ['name','dob','gender','address'] }
+//
+// Behaviour:
+//   1. Loads the candidate (patients.nhi_candidate + nhi_candidate_data).
+//   2. Promotes: patients.nhi = candidate, nhi_verified_at = now(),
+//      nhi_verified_by = provider.id, nhi_verification_source = 'manual',
+//      gender_nhi = candidate_data.gender,
+//      nhi_verified_snapshot = the 4 fields at this moment.
+//   3. Clears candidate columns so the yellow card goes away on re-fetch.
+//   4. Writes an audit_logs row with before/after. append-only.
+//
+// Returns the updated patient row so the chart can re-render without a
+// second round-trip.
+
+import { createClient } from '@supabase/supabase-js'
+import { guardProvider } from './_auth.js'
+
+function admin() {
+  return createClient(
+    process.env.VITE_SUPABASE_URL,
+    process.env.SUPABASE_SERVICE_ROLE_KEY,
+    { auth: { autoRefreshToken: false, persistSession: false } },
+  )
+}
+
+export default async function handler(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
+
+  const auth = await guardProvider(req, res)
+  if (!auth) return
+
+  const { patient_id, consultation_id, acknowledged_fields } = req.body || {}
+  if (!patient_id) return res.status(400).json({ error: 'patient_id required' })
+
+  // The clinician must have ticked all 4 fields in the compare card. Belt-
+  // and-braces: the UI disables the Verify button until the provider has
+  // confirmed each row, but we re-check server-side so a direct API call
+  // can't short-circuit the policy.
+  const required = ['name', 'dob', 'gender', 'address']
+  const ack = Array.isArray(acknowledged_fields) ? acknowledged_fields : []
+  const missing = required.filter(f => !ack.includes(f))
+  if (missing.length) {
+    return res.status(400).json({
+      error: 'incomplete_verification',
+      message: `Clinician must confirm all 4 fields before verify: ${missing.join(', ')} outstanding`,
+    })
+  }
+
+  const supabase = admin()
+
+  const { data: patient, error: fetchErr } = await supabase
+    .from('patients')
+    .select('id, nhi, nhi_candidate, nhi_candidate_data, nhi_verified_at, first_name, last_name, date_of_birth')
+    .eq('id', patient_id)
+    .maybeSingle()
+  if (fetchErr) { console.error('[nhi-verify] fetch failed:', fetchErr); return res.status(500).json({ error: 'Server error' }) }
+  if (!patient) return res.status(404).json({ error: 'Patient not found' })
+
+  if (!patient.nhi_candidate || !patient.nhi_candidate_data) {
+    return res.status(400).json({ error: 'no_candidate', message: 'No NHI candidate to verify. Re-run the HNZ lookup first.' })
+  }
+
+  const candidateData = patient.nhi_candidate_data || {}
+  const now = new Date().toISOString()
+
+  const snapshot = {
+    name:    candidateData.name || null,
+    dob:     candidateData.dob || null,
+    gender:  candidateData.gender || null,
+    address: candidateData.address_parts || candidateData.address || null,
+    verified_at: now,
+    verified_by: auth.providerId,
+    acknowledged_fields: ack,
+  }
+
+  const { data: updated, error: updateErr } = await supabase
+    .from('patients')
+    .update({
+      nhi:                         patient.nhi_candidate,
+      nhi_verified_at:             now,
+      nhi_verified_by:             auth.providerId,
+      nhi_verification_source:     'manual',
+      nhi_verified_snapshot:       snapshot,
+      gender_nhi:                  candidateData.gender || null,
+      // Clear the candidate — the card goes away on re-render. nhi_refresh
+      // continues to pull snapshots against patients.nhi from here on.
+      nhi_candidate:               null,
+      nhi_candidate_data:          null,
+      nhi_candidate_fetched_at:    null,
+      updated_at:                  now,
+    })
+    .eq('id', patient_id)
+    .select('id, nhi, nhi_verified_at, nhi_verified_by, nhi_verification_source, gender_nhi, nhi_verified_snapshot')
+    .single()
+  if (updateErr) { console.error('[nhi-verify] update failed:', updateErr); return res.status(500).json({ error: 'Server error' }) }
+
+  // Append-only audit event. audit_logs has delete/update triggers so an
+  // attacker with service_role can't rewrite the trail later. Schema shape
+  // matches api/_audit.js: event_type + provider_id + consultation_id +
+  // patient_ref (NHI) + metadata (JSONB). The 4-field compare snapshot
+  // lands in metadata.before + metadata.after.
+  await supabase.from('audit_logs').insert({
+    event_type:      'nhi_verified',
+    provider_id:     auth.providerId,
+    consultation_id: consultation_id || null,
+    patient_ref:     updated.nhi,
+    metadata: {
+      patient_id,
+      before: { nhi: patient.nhi, nhi_verified_at: patient.nhi_verified_at },
+      after:  { nhi: updated.nhi, nhi_verified_at: updated.nhi_verified_at, source: 'manual', snapshot },
+      acknowledged_fields: ack,
+    },
+  }).then(({ error }) => {
+    if (error) console.warn('[nhi-verify] audit insert failed:', error.message)
+  })
+
+  return res.status(200).json({ ok: true, patient: updated })
+}

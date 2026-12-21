@@ -359,6 +359,7 @@ const ROUTES = {
   'hpi-search':                () => import('./_hpi-search.js'),
   'nhi-lookup':                () => import('./_nhi-lookup.js'),
   'nhi-refresh':               () => import('./_nhi-refresh.js'),
+  'nhi-verify':                () => import('./_nhi-verify.js'),
   'gp-directory':              () => import('./_gp-directory.js'),
   'nhi':                       () => import('./_nhi.js'),
   'hpi':                       () => import('./_hpi.js'),

@@ -829,9 +829,14 @@ export default function AITriage() {
           }
           return
         }
-        // Deceased match → hard stop, do not proceed with an NHI lookup
-        // path but let the consult continue without an NHI.
-        if (body.reason === 'deceased') { advanceToStep('pharmacy', stamped); return }
+        // Deceased match → hard stop for BOTH NHI-attach and the whole
+        // consult flow. IN-3589 Round 3 item #8 (Noel Babu 2026-12-20): a
+        // deceased patient must not be able to complete the chat and
+        // reach payment/booking. The old behaviour here was to silently
+        // advance to pharmacy; the manual-NHI path below (~line 895) has
+        // always halted correctly, so this just brings the demographic
+        // path into parity with it.
+        if (body.reason === 'deceased') { advanceToStep('nhi_deceased_halt', stamped); return }
         // No unique match → fall through to legacy manual entry.
         advanceToStep('nhi', stamped)
       } catch {

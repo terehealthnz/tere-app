@@ -85,12 +85,29 @@ export default async function handler(req, res) {
 
   const { data: consult, error: fetchErr } = await supabase
     .from('consultations')
-    .select('id, patient_nhi, patient_first_name, patient_last_name, patient_dob, patient_address, patient_nhi_data, patient_nhi_fetched_at')
+    .select('id, patient_id, patient_nhi, patient_first_name, patient_last_name, patient_dob, patient_address, patient_nhi_data, patient_nhi_fetched_at')
     .eq('id', consultationId)
     .maybeSingle()
   if (fetchErr) { console.error('[nhi-refresh] fetch failed:', fetchErr); return res.status(500).json({ error: 'Server error' }) }
   if (!consult) return res.status(404).json({ error: 'Consultation not found' })
   if (!consult.patient_nhi) return res.status(200).json({ ok: true, enabled: false, reason: 'no_nhi_on_consult' })
+
+  // Pull the patient-level verification state so the response can tell the
+  // chart whether to render the yellow "Unverified NHI candidate from HNZ —
+  // verify before use" card (IN-3589 Round 3). Null verified_at means the
+  // chart must gate prescribing/referrals until a clinician ticks the 4-
+  // field compare and hits Verify. The migration backfills verified_at for
+  // every patient who already had an NHI stamped before this point, so
+  // existing records keep flowing.
+  let patientVerification = null
+  if (consult.patient_id) {
+    const { data: pt } = await supabase
+      .from('patients')
+      .select('id, nhi_verified_at, nhi_verified_by, nhi_verification_source, nhi_verified_snapshot, gender_nhi, preferred_name')
+      .eq('id', consult.patient_id)
+      .maybeSingle()
+    patientVerification = pt || null
+  }
 
   // Serve cache if fresh (unless force=1). Keeps HNZ load off repeat consult-
   // detail navigation. The deceased + mismatch flags are derived values stored
@@ -106,6 +123,7 @@ export default async function handler(req, res) {
       mismatch: consult.patient_nhi_data.mismatch || null,
       hnz: consult.patient_nhi_data.hnz || null,
       fetched_at: consult.patient_nhi_fetched_at,
+      verification: patientVerification,
     })
   }
 
@@ -150,10 +168,12 @@ export default async function handler(req, res) {
   const now = new Date().toISOString()
   const snapshot = {
     hnz: {
-      name: parsed.name,
-      dob: parsed.dob,
-      gender: parsed.gender,
-      address_parts: parsed.address_parts,
+      name:           parsed.name,
+      preferred_name: parsed.preferred_name,
+      dob:            parsed.dob,
+      gender:         parsed.gender,
+      address:        parsed.address,
+      address_parts:  parsed.address_parts,
     },
     deceased: parsed.deceased,
     deceasedDateTime: fhir.deceasedDateTime || null,
@@ -168,6 +188,24 @@ export default async function handler(req, res) {
     .eq('id', consultationId)
   if (updateErr) { console.error('[nhi-refresh] update failed:', updateErr); return res.status(500).json({ error: 'Server error' }) }
 
+  // If the patient-level verification is still null (clinician hasn't hit
+  // Verify in the compare card), also stash the HNZ snapshot on the
+  // patients row so the Verify card has fresh candidate_data to compare
+  // against. This is the write path Noel asked for: refresh never promotes
+  // NHI itself, only the candidate snapshot. Promotion happens in
+  // /api/nhi-verify when the clinician explicitly confirms the 4 fields.
+  if (consult.patient_id && patientVerification && !patientVerification.nhi_verified_at) {
+    const { error: candErr } = await supabase
+      .from('patients')
+      .update({
+        nhi_candidate:            consult.patient_nhi,
+        nhi_candidate_data:       snapshot.hnz,
+        nhi_candidate_fetched_at: now,
+      })
+      .eq('id', consult.patient_id)
+    if (candErr) console.warn('[nhi-refresh] candidate stash failed:', candErr.message)
+  }
+
   return res.status(200).json({
     ok: true,
     cached: false,
@@ -176,6 +214,7 @@ export default async function handler(req, res) {
     mismatch: snapshot.mismatch,
     hnz: snapshot.hnz,
     fetched_at: now,
+    verification: patientVerification,
   })
 }
 
@@ -212,17 +251,32 @@ async function _getToken() {
 }
 function _parseFhirPatient(r) {
   if (!r) return null
-  const nameObj = (r.name || []).find(n => n.use === 'official') || r.name?.[0] || {}
+  const names = r.name || []
+  const nameObj = names.find(n => n.use === 'official') || names[0] || {}
   const given  = (nameObj.given || []).join(' ')
   const family = nameObj.family || ''
   const name   = [given, family].filter(Boolean).join(' ').trim()
+  // Preferred / usual / nickname — Noel IN-3589 Round 3 item #10: clinician
+  // needs to know if the patient goes by another name. FHIR Patient.name
+  // carries this as a separate entry with use='usual' (most common) or
+  // 'nickname' or 'temp'. We pick the first non-official entry if present.
+  const prefObj = names.find(n => n.use === 'usual' || n.use === 'nickname' || n.use === 'temp')
+  const preferred_name = prefObj
+    ? [...(prefObj.given || []), prefObj.family].filter(Boolean).join(' ').trim()
+    : null
   const home = (r.address || []).find(a => a.use === 'home') || (r.address || [])[0] || {}
   const line = Array.isArray(home.line) ? home.line.join(' ') : (home.line || null)
+  // Formatted single-line address for the compare card. HNZ parts are
+  // inconsistent (some records have line, some only postcode+city), so
+  // fold whatever is present into a reader-friendly string.
+  const address = [line, home.district, home.city, home.postalCode].filter(Boolean).join(', ') || null
   return {
     name,
+    preferred_name,
     dob:      r.birthDate || null,
     gender:   r.gender || null,
     deceased: r.deceasedBoolean === true || Boolean(r.deceasedDateTime),
+    address,
     address_parts: { line, postalCode: home.postalCode || null, city: home.city || null, suburb: home.district || null },
   }
 }

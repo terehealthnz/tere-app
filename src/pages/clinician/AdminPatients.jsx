@@ -201,8 +201,14 @@ function EditableField({ label, value, onSave, inputType = 'textarea' }) {
   const display = (() => {
     if (!value) return <span style={{ color: '#9CA3AF', fontStyle: 'italic' }}>—</span>
     if (inputType === 'date') {
-      const d = new Date(value)
-      if (!isNaN(d)) return d.toLocaleDateString('en-NZ', { day: 'numeric', month: 'long', year: 'numeric' })
+      // IN-3589 Round 3 item #5 (Noel Babu 2026-12-20): the previous
+      // `new Date(value)` parsed 'YYYY-MM-DD' strings as UTC midnight,
+      // which rendered a day earlier in NZT host timezones (Noel saw
+      // "20 Sept 1934" on the Identity card vs "21 Sept 1934" in the
+      // chart header). formatDob parses the Y-M-D segments itself and
+      // builds a local-midnight Date, so every formatter is timezone-safe.
+      const formatted = formatDob(value, { day: 'numeric', month: 'long', year: 'numeric' })
+      if (formatted) return formatted
     }
     return value
   })()
@@ -635,10 +641,16 @@ export default function AdminPatients({ embedded }) {
                 onMouseEnter={e => e.currentTarget.style.background = '#F8FAFC'}
                 onMouseLeave={e => e.currentTarget.style.background = 'none'}>
                 <div style={{ minWidth: 0 }}>
-                  <div
-                    title={`${p.first_name || ''} ${p.last_name || ''}`.trim()}
-                    style={{ fontWeight: 600, color: NAVY, fontSize: '.9375rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
-                  >{p.first_name} {p.last_name}</div>
+                  {/* IN-3589 Round 3 item #9 (Noel Babu 2026-12-20): the
+                      previous ellipsis + native-title tooltip clipped the
+                      family name of long-name HNZ test personas. Wrap on
+                      space instead — the row gets a hair taller for long
+                      names but the clinician never loses the back half of
+                      the family name. No tooltip needed when the full name
+                      is on-screen. */}
+                  <div style={{ fontWeight: 600, color: NAVY, fontSize: '.9375rem', lineHeight: 1.25, wordBreak: 'break-word' }}>
+                    {p.first_name} {p.last_name}
+                  </div>
                   <div
                     title={p.email || ''}
                     style={{ fontSize: '.75rem', color: '#9CA3AF', marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}

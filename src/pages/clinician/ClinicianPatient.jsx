@@ -374,6 +374,111 @@ function PreferencesCard({ consult, onPharmacyChange }) {
   )
 }
 
+// Yellow "Unverified NHI candidate from HNZ — verify before use" card.
+// IN-3589 Round 3 (Noel Babu 2026-12-20). HNZ's position: a demographic
+// $match returns candidates for a person to check against the patient, not
+// a confirmed identity. Clinician must eyeball and tick each of name, DOB,
+// gender, and primary residential address before the NHI is attached.
+// On Verify, promote candidate → patients.nhi via /api/nhi-verify, which
+// writes nhi_verified_at + nhi_verified_by + audit_logs row (append-only).
+function NhiVerifyCard({ consult, hnz, patientId, consultationId, onVerified }) {
+  const [acks, setAcks] = useState({ name: false, dob: false, gender: false, address: false })
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState(null)
+  const chartName = `${consult.patient_first_name || ''} ${consult.patient_last_name || ''}`.trim() || '—'
+  const chartDob  = consult.patient_dob ? formatDob(consult.patient_dob) : '—'
+  const chartGender = consult.patient_sex
+    ? `${consult.patient_sex.charAt(0).toUpperCase()}${consult.patient_sex.slice(1).toLowerCase()} (self-reported as sex)`
+    : '— not provided —'
+  const chartAddress = consult.patient_address || '—'
+  const hnzName = hnz?.name || '—'
+  const hnzDob  = hnz?.dob ? formatDob(hnz.dob) : '—'
+  const hnzGender = hnz?.gender ? hnz.gender.charAt(0).toUpperCase() + hnz.gender.slice(1) : '—'
+  const hnzAddress = hnz?.address || (hnz?.address_parts ? [hnz.address_parts.line, hnz.address_parts.suburb, hnz.address_parts.city, hnz.address_parts.postalCode].filter(Boolean).join(', ') : '—')
+  const allAcked = acks.name && acks.dob && acks.gender && acks.address
+  const rows = [
+    { key: 'name',    label: 'Name',    chart: chartName,    hnz: hnzName },
+    { key: 'dob',     label: 'DOB',     chart: chartDob,     hnz: hnzDob },
+    { key: 'gender',  label: 'Gender',  chart: chartGender,  hnz: hnzGender },
+    { key: 'address', label: 'Address', chart: chartAddress, hnz: hnzAddress },
+  ]
+  const verify = async () => {
+    setErr(null); setBusy(true)
+    try {
+      const r = await apiFetch('/api/nhi-verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          patient_id: patientId,
+          consultation_id: consultationId,
+          acknowledged_fields: Object.keys(acks).filter(k => acks[k]),
+        }),
+      })
+      const body = await r.json().catch(() => ({}))
+      if (!r.ok || !body.ok) throw new Error(body.message || body.error || `HTTP ${r.status}`)
+      if (onVerified) onVerified(body.patient)
+    } catch (e) { setErr(e.message || 'Verify failed') }
+    finally { setBusy(false) }
+  }
+  return (
+    <div style={{ background: '#FEF3C7', color: '#78350F', border: '1px solid #FBBF24', borderRadius: 8, padding: '1rem', marginBottom: '.75rem' }}>
+      <div style={{ display: 'flex', alignItems: 'start', gap: '.75rem', marginBottom: '.75rem' }}>
+        <div style={{ fontSize: '1.5rem' }}>⚠</div>
+        <div style={{ flex: 1 }}>
+          <div style={{ fontSize: '.9375rem', fontWeight: 800, marginBottom: 2 }}>Unverified NHI candidate from Health NZ — verify before use</div>
+          <div style={{ fontSize: '.8125rem', opacity: .9, lineHeight: 1.4 }}>
+            HNZ's $match returned this NHI as a candidate for the patient on this chart. Per HNZ (Noel Babu, IN-3589 Round 3 2026-12-20): a search returns candidates to check, not a confirmed identity. Tick each row below after confirming it matches the patient in front of you, then click Verify. Prescribing, GP letters, and ACC claims are blocked until the NHI is verified.
+          </div>
+        </div>
+      </div>
+      <div style={{ background: 'rgba(255,255,255,.65)', borderRadius: 8, padding: '.75rem', marginBottom: '.75rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '90px 1fr 24px 1fr 28px', columnGap: 10, rowGap: 10, fontSize: '.8125rem' }}>
+          <div style={{ fontWeight: 800, color: '#78350F', textTransform: 'uppercase', fontSize: '.6875rem', letterSpacing: '.04em', alignSelf: 'center' }}>Field</div>
+          <div style={{ fontWeight: 800, color: '#78350F', textTransform: 'uppercase', fontSize: '.6875rem', letterSpacing: '.04em', alignSelf: 'center' }}>Chart</div>
+          <div />
+          <div style={{ fontWeight: 800, color: '#78350F', textTransform: 'uppercase', fontSize: '.6875rem', letterSpacing: '.04em', alignSelf: 'center' }}>From HNZ NHI</div>
+          <div style={{ fontWeight: 800, color: '#78350F', textTransform: 'uppercase', fontSize: '.6875rem', letterSpacing: '.04em', alignSelf: 'center', textAlign: 'center' }}>OK</div>
+          {rows.map(r => (
+            <React.Fragment key={r.key}>
+              <div style={{ fontWeight: 700, alignSelf: 'center' }}>{r.label}</div>
+              <div style={{ alignSelf: 'center', color: '#422006' }}>{r.chart}</div>
+              <div style={{ alignSelf: 'center', color: '#B45309', textAlign: 'center' }}>→</div>
+              <div style={{ alignSelf: 'center', color: '#422006', fontWeight: 600 }}>{r.hnz}</div>
+              <input
+                type="checkbox"
+                checked={acks[r.key]}
+                onChange={e => setAcks(prev => ({ ...prev, [r.key]: e.target.checked }))}
+                style={{ width: 18, height: 18, cursor: 'pointer', accentColor: '#78350F', justifySelf: 'center', alignSelf: 'center' }}
+                aria-label={`Confirm ${r.label} matches`}
+              />
+            </React.Fragment>
+          ))}
+        </div>
+      </div>
+      {err && <div style={{ color: '#991B1B', fontSize: '.8125rem', marginBottom: '.5rem' }}>{err}</div>}
+      <div style={{ display: 'flex', gap: '.5rem', alignItems: 'center' }}>
+        <button
+          onClick={verify}
+          disabled={!allAcked || busy}
+          style={{
+            background: allAcked ? '#78350F' : '#D6D3D1',
+            color: allAcked ? 'white' : '#78716C',
+            border: 'none',
+            padding: '.55rem 1rem',
+            borderRadius: 8,
+            fontFamily: FF,
+            fontSize: '.875rem',
+            fontWeight: 700,
+            cursor: allAcked && !busy ? 'pointer' : 'not-allowed',
+          }}>
+          {busy ? 'Verifying…' : allAcked ? 'Verify NHI' : `Tick all 4 to verify (${Object.values(acks).filter(Boolean).length}/4)`}
+        </button>
+        <div style={{ fontSize: '.75rem', opacity: .8 }}>Verification stamps your name + timestamp to the audit log.</div>
+      </div>
+    </div>
+  )
+}
+
 export default function ClinicianPatient() {
   const { id } = useParams()
   const navigate = useNavigate()
@@ -1545,11 +1650,12 @@ export default function ClinicianPatient() {
               </div>
             </div>
           )}
-          {!nhiCheck?.deceased && !nhiCheck?.mismatch && nhiCheck?.cached && nhiCheck?.fetched_at && (
+          {!nhiCheck?.deceased && !nhiCheck?.mismatch && nhiCheck?.cached && nhiCheck?.fetched_at && nhiCheck?.verification?.nhi_verified_at && (
             // Stale: cache served without a live refresh. 24h cutoff lives server-side;
             // the server only returns cached=true when the data was still inside the
             // STALE_MS window. Shown as info-level so clinicians know when the check
-            // was last live-verified against HNZ.
+            // was last live-verified against HNZ. Only shown once a clinician has
+            // ticked the 4-field Verify card below (IN-3589 Round 3, Noel Babu).
             <div style={{ background: '#EFF6FF', color: '#1E3A8A', border: '1px solid #BFDBFE', borderRadius: 8, padding: '.6rem .9rem', marginBottom: '.75rem', fontSize: '.8125rem' }}>
               ✓ NHI verified against HNZ at {new Date(nhiCheck.fetched_at).toLocaleString('en-NZ')} — demographics match, patient alive.
               <button
@@ -1567,6 +1673,30 @@ export default function ClinicianPatient() {
               </button>
             </div>
           )}
+          {/* IN-3589 Round 3 (Noel Babu 2026-12-20): the yellow Verify card.
+              Renders when HNZ returned a candidate NHI but no clinician has
+              yet ticked the 4-field compare. HNZ's position is explicit:
+              a demographic $match returns candidates to check against the
+              patient, not a confirmed identity. Minimum verification is
+              name + DOB + gender + primary residential address. */}
+          {nhiCheck?.hnz && consult.patient_id && nhiCheck?.verification && !nhiCheck.verification.nhi_verified_at && !nhiCheck?.deceased && (
+            <NhiVerifyCard
+              consult={consult}
+              hnz={nhiCheck.hnz}
+              patientId={consult.patient_id}
+              consultationId={id}
+              onVerified={(updatedPatient) => {
+                // Refresh the NHI state so the Verify card disappears and
+                // the green "verified at" banner takes its place. Keeps the
+                // compare card and the resulting audit evidence tight — one
+                // provider action, one surface change.
+                apiFetch(`/api/nhi-refresh?consultationId=${encodeURIComponent(id)}`, { method: 'POST' })
+                  .then(r => r.ok ? r.json() : null)
+                  .then(j => { if (j && j.ok) setNhiCheck(j) })
+                  .catch(() => {})
+              }}
+            />
+          )}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
             <InfoRow label="Date of birth" value={(() => {
               const dateStr = formatDob(consult.patient_dob)
@@ -1574,8 +1704,40 @@ export default function ClinicianPatient() {
               const age = calculateAge(consult.patient_dob)
               return age != null ? `${dateStr} · ${age} yrs` : dateStr
             })()} placeholder="— not provided —" />
-            <InfoRow label="NHI" value={consult.patient_nhi} placeholder="— not provided —" />
-            <InfoRow label="Sex" value={consult.patient_sex ? consult.patient_sex.charAt(0).toUpperCase() + consult.patient_sex.slice(1).toLowerCase() : null} />
+            <InfoRow
+              label={
+                nhiCheck?.verification?.nhi_verified_at
+                  ? `NHI (verified ${new Date(nhiCheck.verification.nhi_verified_at).toLocaleDateString('en-NZ')})`
+                  : consult.patient_nhi ? 'NHI (unverified)' : 'NHI'
+              }
+              value={consult.patient_nhi}
+              placeholder="— not provided —"
+            />
+            {/* Gender from HNZ NHI — kept separate from patient-reported sex
+                per Noel IN-3589 Round 3 (2026-12-20) items #2 + #7. HNZ holds
+                the administrative gender marker; the Sex field below is what
+                the patient told us at triage. Clinicians need both. */}
+            <InfoRow
+              label="Gender (from NHI)"
+              value={(nhiCheck?.verification?.gender_nhi || nhiCheck?.hnz?.gender)
+                ? (nhiCheck.verification?.gender_nhi || nhiCheck.hnz.gender).charAt(0).toUpperCase() + (nhiCheck.verification?.gender_nhi || nhiCheck.hnz.gender).slice(1)
+                : null}
+              placeholder="— no NHI gender on file —"
+            />
+            <InfoRow
+              label="Sex (self-reported)"
+              value={consult.patient_sex ? consult.patient_sex.charAt(0).toUpperCase() + consult.patient_sex.slice(1).toLowerCase() : null}
+            />
+            {/* Preferred name — surfaces an HNZ "usual" name entry or a
+                clinician-captured preferred name. Noel Round 3 item #10:
+                the clinician needs to see when a patient goes by a name
+                other than the legal one on the record. */}
+            {(nhiCheck?.verification?.preferred_name || nhiCheck?.hnz?.preferred_name) && (
+              <InfoRow
+                label="Preferred name"
+                value={nhiCheck.verification?.preferred_name || nhiCheck.hnz.preferred_name}
+              />
+            )}
             <InfoRow label="Weight" value={consult.patient_weight_kg ? `${consult.patient_weight_kg} kg` : null} />
             <InfoRow label="Height" value={consult.patient_height_cm ? `${consult.patient_height_cm} cm` : null} />
             <InfoRow label="Phone" value={consult.patient_phone} />
