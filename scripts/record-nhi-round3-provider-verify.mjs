@@ -3,34 +3,35 @@
 //
 // IN-3589 Round 3 (Noel Babu 2026-12-20) provider-side evidence capture.
 //
-// For each of the 3 HNZ test personas we seeded in Supabase
-// (supabase/one-shot/2026-12-20_nhi_round3_test_consults.sql), this script:
+// For each of the 5 HNZ test personas seeded via
+// supabase/one-shot/2026-12-20_nhi_round3_test_consults.sql, this script:
 //
 //   1. Opens Chromium headed so Patrick can log in once + pass MFA.
 //   2. Pauses for stdin ENTER (Patrick completes login).
 //   3. For each consult ID (passed via env var ROUND3_CONSULT_IDS):
 //        a. Navigates to /clinician/patient/<id>.
-//        b. Waits for the yellow "Unverified NHI candidate from Health NZ"
-//           card to render — this proves the provider-initiated server-side
-//           $match fired, got a candidate, and the UI displays it.
-//        c. Screenshots `provider-verify-<persona>-01-candidate.png`.
-//        d. Clicks the "✓ Verify NHI" button.
-//        e. Waits for the green "NHI verified against HNZ" banner.
-//        f. Screenshots `provider-verify-<persona>-02-verified.png`.
-//        g. Flushes the per-context .webm video to disk, renames to
-//           `provider-verify-<persona>.webm`.
+//        b. Waits up to 30s for either:
+//             - the yellow "Unverified NHI candidate" card (happy path)
+//             - OR the InfoRow with NHI "— not provided —" (no-match path)
+//        c. Screenshots `provider-verify-<persona>-01-state.png`.
+//        d. If the Verify card is present, clicks "✓ Verify NHI", waits
+//           for the green "NHI verified against HNZ" banner, and
+//           screenshots `provider-verify-<persona>-02-verified.png`.
+//        e. Flushes the per-context .webm to disk.
+//
+// Expected per-persona outcome (documented, not enforced):
+//   noah       → Verify card (Match-1 unique certain)
+//   summer     → No candidate (Match-2: missing DOB blocks $match)
+//   compliance → Verify card (Match-3 disambiguated by address) OR
+//                ambiguous banner
+//   jamie      → Verify card (Validate-1 demographic certain)
+//   jaime      → No candidate (Validate-3: no certain match)
 //
 // Usage:
-//   # After running supabase/one-shot/2026-12-20_nhi_round3_test_consults.sql,
-//   # paste the three consult UUIDs from the RAISE NOTICE output:
-//   ROUND3_CONSULT_IDS="noah=<uuid>,jamie=<uuid>,compliance=<uuid>" \
+//   ROUND3_CONSULT_IDS="noah=<uuid>,summer=<uuid>,compliance=<uuid>,jamie=<uuid>,jaime=<uuid>" \
 //     node scripts/record-nhi-round3-provider-verify.mjs
 //
-// Output:
-//   ~/Downloads/nhi-round3/  (webm videos + PNG screenshots + log)
-//
-// Deps: @playwright/test is already a devDep; its bundled `playwright`
-// package provides chromium.
+// Output: ~/Downloads/nhi-round3/ (.webm + .png + log)
 
 import { chromium } from 'playwright'
 import path from 'node:path'
@@ -48,9 +49,6 @@ const PACE_MS = 1000
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 function parseIds(raw) {
-  // "noah=<uuid>,jamie=<uuid>,compliance=<uuid>" → ordered scenarios.
-  // Falls back to reading from ROUND3_NOAH / ROUND3_JAMIE /
-  // ROUND3_COMPLIANCE env vars if the combined format isn't supplied.
   const map = {}
   if (raw) {
     for (const part of raw.split(',')) {
@@ -59,8 +57,10 @@ function parseIds(raw) {
     }
   }
   map.noah       ||= process.env.ROUND3_NOAH || ''
-  map.jamie      ||= process.env.ROUND3_JAMIE || ''
+  map.summer     ||= process.env.ROUND3_SUMMER || ''
   map.compliance ||= process.env.ROUND3_COMPLIANCE || ''
+  map.jamie      ||= process.env.ROUND3_JAMIE || ''
+  map.jaime      ||= process.env.ROUND3_JAIME || ''
   return map
 }
 
@@ -73,28 +73,25 @@ function promptEnter(message) {
 
 const IDS = parseIds(process.env.ROUND3_CONSULT_IDS || '')
 const SCENARIOS = [
-  { key: 'noah',       label: 'Noah Owen (Match-1)',           consult: IDS.noah,       hnzNameLike: /Noah\s+Owen/i },
-  { key: 'jamie',      label: 'Jamie Maraka (Validate-1)',     consult: IDS.jamie,      hnzNameLike: /Jamie\s+.*Maraka/i },
-  { key: 'compliance', label: 'Compliance Thebook (Match-3)',  consult: IDS.compliance, hnzNameLike: /Compliance\s+.*Thebook/i },
-]
+  { key: 'noah',       label: 'Noah Owen (Match-1 — certain demographic match)',           consult: IDS.noah,       expect: 'card' },
+  { key: 'summer',     label: 'Summer MacKenzie (Match-2 — no DOB)',                       consult: IDS.summer,     expect: 'no_match' },
+  { key: 'compliance', label: 'Compliance Thebook (Match-3 — 9-result bundle)',            consult: IDS.compliance, expect: 'card_or_ambiguous' },
+  { key: 'jamie',      label: 'Jamie Maraka (Validate-1 — demographic certain)',           consult: IDS.jamie,      expect: 'card' },
+  { key: 'jaime',      label: 'Jaime Jones (Validate-3 — no certain match)',               consult: IDS.jaime,      expect: 'no_match' },
+].filter(s => s.consult)
 
-const missing = SCENARIOS.filter(s => !s.consult)
-if (missing.length) {
-  console.error('Missing consult IDs. Pass via ROUND3_CONSULT_IDS="noah=<uuid>,jamie=<uuid>,compliance=<uuid>"')
-  console.error('Missing:', missing.map(s => s.key).join(', '))
+if (SCENARIOS.length === 0) {
+  console.error('No consult IDs supplied. Pass via ROUND3_CONSULT_IDS="noah=<uuid>,summer=<uuid>,compliance=<uuid>,jamie=<uuid>,jaime=<uuid>"')
   process.exit(2)
 }
 
 async function runScenario(browser, sc) {
   const t0 = Date.now()
-  const out = { ...sc, status: 'ok', durationMs: 0, videoPath: null, sizeKb: 0, notes: [] }
+  const out = { ...sc, status: 'ok', durationMs: 0, videoPath: null, sizeKb: 0, actual: null, notes: [] }
 
   const context = await browser.newContext({
     viewport: VIEWPORT,
     recordVideo: { dir: OUT_DIR, size: VIEWPORT },
-    // Keep the auth state from the pause-gate login by sharing the
-    // storage context across contexts in the same browser session. We
-    // pre-grab storage after login and pass it in here.
     storageState: sc._storageState,
   })
   const page = await context.newPage()
@@ -103,44 +100,48 @@ async function runScenario(browser, sc) {
 
   try {
     await page.goto(`${PROD}/clinician/patient/${encodeURIComponent(sc.consult)}`, { waitUntil: 'networkidle', timeout: 60000 })
-
-    // Wait for the chart shell to settle. Depends on the "Patient information"
-    // header rendering — that's always present once the consult + nhiCheck
-    // first fetches have landed.
     await page.locator('text=Patient information').first().waitFor({ state: 'visible', timeout: 45000 })
     await sleep(PACE_MS)
 
-    // Wait for the Verify card. The server-initiated $match can take 3-8s
-    // on the first open (HNZ round-trip + patient row write). We give it
-    // up to 30s, then screenshot the card state.
-    await page.locator('text=/Unverified NHI candidate from Health NZ/i').first()
-      .waitFor({ state: 'visible', timeout: 30000 })
-    // Let the 4-field compare table fully render before the first screenshot.
+    // Race: Verify card vs chart settled state. Give the server-side
+    // $match + GET Patient call up to 30s to complete.
+    const verifyCard = page.locator('text=/Unverified NHI candidate from Health NZ/i').first()
+    const infoRow    = page.locator('text=/NHI.*not provided|NHI \\(unverified\\)|NHI \\(verified/i').first()
+    const deceased   = page.locator('text=/Patient marked deceased in NHI/i').first()
+
+    let seen = null
+    try {
+      await Promise.race([
+        verifyCard.waitFor({ state: 'visible', timeout: 30000 }).then(() => (seen = 'card')),
+        deceased.waitFor({ state: 'visible', timeout: 30000 }).then(() => (seen = 'deceased')),
+        infoRow.waitFor({ state: 'visible', timeout: 30000 }).then(() => (seen = 'inforow')),
+      ])
+    } catch {
+      seen = 'timeout'
+    }
+    out.actual = seen
+    out.notes.push(`observed state: ${seen}`)
     await sleep(1500)
 
-    const shot1 = path.join(OUT_DIR, `provider-verify-${sc.key}-01-candidate.png`)
+    const shot1 = path.join(OUT_DIR, `provider-verify-${sc.key}-01-state.png`)
     await page.screenshot({ path: shot1, fullPage: true })
-    out.notes.push(`candidate shot: ${shot1}`)
+    out.notes.push(`state shot: ${shot1}`)
 
-    // Click Verify NHI.
-    const verifyBtn = page.locator('button', { hasText: /Verify NHI/i }).first()
-    await verifyBtn.waitFor({ state: 'visible', timeout: 10000 })
-    await sleep(PACE_MS)
-    await verifyBtn.click()
+    if (seen === 'card') {
+      const verifyBtn = page.locator('button', { hasText: /Verify NHI/i }).first()
+      await verifyBtn.waitFor({ state: 'visible', timeout: 10000 })
+      await sleep(PACE_MS)
+      await verifyBtn.click()
+      await page.locator('text=/NHI verified against HNZ/i').first().waitFor({ state: 'visible', timeout: 20000 })
+      await sleep(1500)
+      const shot2 = path.join(OUT_DIR, `provider-verify-${sc.key}-02-verified.png`)
+      await page.screenshot({ path: shot2, fullPage: true })
+      out.notes.push(`verified shot: ${shot2}`)
+    } else {
+      out.notes.push(`no Verify card rendered — expected for ${sc.expect} persona, captured chart state instead`)
+    }
 
-    // Wait for the green verified banner.
-    await page.locator('text=/NHI verified against HNZ/i').first()
-      .waitFor({ state: 'visible', timeout: 20000 })
-    await sleep(1500)
-
-    const shot2 = path.join(OUT_DIR, `provider-verify-${sc.key}-02-verified.png`)
-    await page.screenshot({ path: shot2, fullPage: true })
-    out.notes.push(`verified shot: ${shot2}`)
-
-    // Scroll through demographics so the video shows Gender (NHI) + Sex
-    // (self-reported) + Preferred name rows, plus the green banner replacing
-    // the yellow card. Natural final frame for Noel.
-    await page.evaluate(() => window.scrollBy({ top: 200, behavior: 'smooth' }))
+    await page.evaluate(() => window.scrollBy({ top: 250, behavior: 'smooth' }))
     await sleep(2000)
   } catch (err) {
     out.status = 'error'
@@ -175,25 +176,23 @@ async function runScenario(browser, sc) {
 }
 
 async function main() {
-  console.log(`[round3 provider verify] launching Chromium headed...`)
+  console.log(`[round3 provider verify] launching Chromium headed (${SCENARIOS.length} scenarios)`)
   const browser = await chromium.launch({ headless: false, args: ['--window-size=1440,900'] })
   const loginContext = await browser.newContext({ viewport: VIEWPORT })
   const loginPage = await loginContext.newPage()
   await loginPage.goto(`${PROD}/clinician/login`, { waitUntil: 'networkidle' })
 
-  await promptEnter(`Log in as Patrick on the opened browser window (email + PIN + MFA). The script will reuse your session for all 3 scenarios.`)
+  await promptEnter(`Log in on the browser window (email + PIN + MFA). The script reuses your session for all ${SCENARIOS.length} scenarios.`)
 
-  // Grab the authenticated cookies + localStorage for reuse across the
-  // per-scenario contexts (so each gets its own video but the same auth).
   const storageState = await loginContext.storageState()
   await loginContext.close()
 
   const results = []
   for (const sc of SCENARIOS) {
-    console.log(`\n[${sc.key}] ${sc.label} — consult ${sc.consult}`)
+    console.log(`\n[${sc.key}] ${sc.label}`)
     sc._storageState = storageState
     const r = await runScenario(browser, sc)
-    console.log(`  status=${r.status} duration=${(r.durationMs / 1000).toFixed(1)}s video=${r.videoPath || '(missing)'} size=${r.sizeKb}KB`)
+    console.log(`  status=${r.status} observed=${r.actual} expected=${r.expect} duration=${(r.durationMs / 1000).toFixed(1)}s video=${r.videoPath || '(none)'} size=${r.sizeKb}KB`)
     for (const n of r.notes) console.log(`  · ${n}`)
     results.push(r)
   }
@@ -207,9 +206,11 @@ async function main() {
   lines.push('')
   for (const r of results) {
     lines.push(`[${r.key}] ${r.label}`)
-    lines.push(`  consult: ${r.consult}`)
-    lines.push(`  status:  ${r.status}`)
-    lines.push(`  video:   ${r.videoPath || '(missing)'} (${r.sizeKb} KB)`)
+    lines.push(`  consult:  ${r.consult}`)
+    lines.push(`  expected: ${r.expect}`)
+    lines.push(`  observed: ${r.actual}`)
+    lines.push(`  status:   ${r.status}`)
+    lines.push(`  video:    ${r.videoPath || '(missing)'} (${r.sizeKb} KB)`)
     for (const n of r.notes) lines.push(`    · ${n}`)
     lines.push('')
   }
