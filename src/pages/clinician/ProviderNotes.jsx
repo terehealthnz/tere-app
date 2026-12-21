@@ -1723,11 +1723,22 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
               <strong>Patient deceased (NHI).</strong> Date of death: {nhiCheck.deceasedDateTime || 'not recorded'}. Prescribing and referrals are disabled.
             </div>
           )}
-          {nhiCheck?.mismatch && nhiCheck.mismatch.fields?.length > 0 && !nhiCheck.deceased && (
-            <div style={{ background:'#FEF3C7', border:'1px solid #D97706', padding:'.5rem .75rem', borderRadius:8, marginBottom:10, fontSize:'.8125rem', color:'#78350F' }}>
-              <strong>NHI mismatch ({nhiCheck.mismatch.fields.join(', ')}).</strong> Confirm identity with the patient before prescribing or referring.
-            </div>
-          )}
+          {(() => {
+            if (!nhiCheck?.mismatch || !nhiCheck.mismatch.fields?.length || nhiCheck.deceased) return null
+            // Suppress once clinician has verified-despite-drift — show only
+            // fields that drifted AFTER verification (new change), hide the
+            // banner entirely if every current mismatch was already accepted
+            // at verify time.
+            const accepted = nhiCheck?.verification?.nhi_verified_snapshot?.mismatched_fields_accepted || []
+            const fields = nhiCheck.mismatch.fields
+            const newDrift = nhiCheck?.verification?.nhi_verified_at ? fields.filter(f => !accepted.includes(f)) : fields
+            if (newDrift.length === 0) return null
+            return (
+              <div style={{ background:'#FEF3C7', border:'1px solid #D97706', padding:'.5rem .75rem', borderRadius:8, marginBottom:10, fontSize:'.8125rem', color:'#78350F' }}>
+                <strong>NHI mismatch ({newDrift.join(', ')}).</strong> Confirm identity with the patient before prescribing or referring.
+              </div>
+            )
+          })()}
           <div style={{ fontSize:'.6875rem', fontWeight:700, textTransform:'uppercase', letterSpacing:'.05em', color:'#9CA3AF', marginBottom:10 }}>Actions</div>
           <div style={{ display:'flex', gap:8, marginBottom: actionsRef.current.length ? 10 : 0 }}>
             {!isFinalised && !isAlreadyResponded && (

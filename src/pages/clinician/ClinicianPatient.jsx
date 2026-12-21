@@ -1702,19 +1702,32 @@ export default function ClinicianPatient() {
               </div>
             </div>
           )}
-          {!nhiCheck?.deceased && nhiCheck?.mismatch && (
-            <div style={{ background: '#FEF3C7', color: '#78350F', border: '1px solid #FBBF24', borderRadius: 8, padding: '.9rem 1rem', marginBottom: '.75rem', display: 'flex', alignItems: 'center', gap: '.75rem' }}>
-              <div style={{ fontSize: '1.5rem' }}>⚠</div>
-              <div style={{ flex: 1 }}>
-                <div style={{ fontSize: '.9375rem', fontWeight: 800 }}>Demographics differ from HNZ NHI record</div>
-                <div style={{ fontSize: '.8125rem' }}>
-                  Fields that disagree: <strong>{nhiCheck.mismatch.fields.join(', ')}</strong>.
-                  HNZ holds: {nhiCheck.hnz?.name || '?'}, DOB {nhiCheck.hnz?.dob || '?'}.
-                  Confirm identity with the patient before proceeding with prescribing or referrals.
+          {(() => {
+            if (nhiCheck?.deceased || !nhiCheck?.mismatch) return null
+            // If the clinician already verified this NHI and accepted the
+            // same mismatched fields at verify time (e.g. patient moved →
+            // address differs), don't re-nag with the yellow banner. Only
+            // show the banner when a NEW field has drifted since verify.
+            const acceptedAtVerify = nhiCheck?.verification?.nhi_verified_snapshot?.mismatched_fields_accepted || []
+            const currentFields = nhiCheck.mismatch.fields || []
+            const newDrift = currentFields.filter(f => !acceptedAtVerify.includes(f))
+            if (nhiCheck?.verification?.nhi_verified_at && newDrift.length === 0) return null
+            const displayFields = nhiCheck?.verification?.nhi_verified_at ? newDrift : currentFields
+            if (displayFields.length === 0) return null
+            return (
+              <div style={{ background: '#FEF3C7', color: '#78350F', border: '1px solid #FBBF24', borderRadius: 8, padding: '.9rem 1rem', marginBottom: '.75rem', display: 'flex', alignItems: 'center', gap: '.75rem' }}>
+                <div style={{ fontSize: '1.5rem' }}>⚠</div>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontSize: '.9375rem', fontWeight: 800 }}>Demographics differ from HNZ NHI record</div>
+                  <div style={{ fontSize: '.8125rem' }}>
+                    Fields that disagree: <strong>{displayFields.join(', ')}</strong>.
+                    HNZ holds: {nhiCheck.hnz?.name || '?'}, DOB {nhiCheck.hnz?.dob || '?'}.
+                    Confirm identity with the patient before proceeding with prescribing or referrals.
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            )
+          })()}
           {!nhiCheck?.deceased && !nhiCheck?.mismatch && nhiCheck?.cached && nhiCheck?.fetched_at && nhiCheck?.verification?.nhi_verified_at && (
             // Stale: cache served without a live refresh. 24h cutoff lives server-side;
             // the server only returns cached=true when the data was still inside the

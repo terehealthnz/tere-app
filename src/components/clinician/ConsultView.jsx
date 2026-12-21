@@ -484,12 +484,19 @@ export default function ConsultView() {
             </div>
           </div>
         )}
-        {nhiCheck?.mismatch && nhiCheck.mismatch.fields?.length > 0 && !nhiCheck.deceased && (
-          <div style={{background:'#FEF3C7',borderBottom:'2px solid #D97706',padding:'.5rem 1rem',flexShrink:0}}>
-            <div style={{fontSize:'.7rem',fontWeight:700,textTransform:'uppercase',letterSpacing:'.05em',color:'#92400E',marginBottom:'.125rem'}}>NHI mismatch ({nhiCheck.mismatch.fields.join(', ')})</div>
-            <div style={{fontSize:'.8125rem',color:'#78350F'}}>Confirm identity with the patient before proceeding with prescribing or referrals.</div>
-          </div>
-        )}
+        {(() => {
+          if (!nhiCheck?.mismatch || !nhiCheck.mismatch.fields?.length || nhiCheck.deceased) return null
+          const accepted = nhiCheck?.verification?.nhi_verified_snapshot?.mismatched_fields_accepted || []
+          const fields = nhiCheck.mismatch.fields
+          const newDrift = nhiCheck?.verification?.nhi_verified_at ? fields.filter(f => !accepted.includes(f)) : fields
+          if (newDrift.length === 0) return null
+          return (
+            <div style={{background:'#FEF3C7',borderBottom:'2px solid #D97706',padding:'.5rem 1rem',flexShrink:0}}>
+              <div style={{fontSize:'.7rem',fontWeight:700,textTransform:'uppercase',letterSpacing:'.05em',color:'#92400E',marginBottom:'.125rem'}}>NHI mismatch ({newDrift.join(', ')})</div>
+              <div style={{fontSize:'.8125rem',color:'#78350F'}}>Confirm identity with the patient before proceeding with prescribing or referrals.</div>
+            </div>
+          )
+        })()}
 
         {/* Patient flags banner */}
         {patientFlags.length > 0 && (
