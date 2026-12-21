@@ -1491,9 +1491,28 @@ export default function ClinicianPatient() {
         <div style={{ background: 'white', borderRadius: 16, border: '1px solid #E2E8F0', padding: '1.25rem', marginBottom: '.875rem' }}>
           <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: '.75rem' }}>
             <div>
-              <div style={{ fontSize: '1.375rem', fontWeight: 700, color: NAVY, marginBottom: '.25rem' }}>
-                {consult.patient_first_name} {consult.patient_last_name}
-              </div>
+              {(() => {
+                // IN-3589 Round 3 (Noel Babu 2026-12-21): render preferred name
+                // as a short bracket next to the legal name, with the full HNZ
+                // "usual" name entry on hover. The separate "Preferred name"
+                // InfoRow below was removed as part of this change. wordBreak
+                // on the legal name so GET-6 (max-length ZBE4905) can't clip.
+                const pref = nhiCheck?.verification?.preferred_name || nhiCheck?.hnz?.preferred_name || null
+                const prefShort = pref ? String(pref).split(/\s+/)[0] : null
+                const legal = `${consult.patient_first_name || ''} ${consult.patient_last_name || ''}`.trim()
+                const sameAsLegal = pref && legal && pref.toLowerCase() === legal.toLowerCase()
+                return (
+                  <div
+                    style={{ fontSize: '1.375rem', fontWeight: 700, color: NAVY, marginBottom: '.25rem', wordBreak: 'break-word' }}
+                    title={pref && !sameAsLegal ? `Preferred name (HNZ): ${pref}` : undefined}
+                  >
+                    {consult.patient_first_name} {consult.patient_last_name}
+                    {pref && !sameAsLegal && (
+                      <span style={{ fontWeight: 500, color: '#6B7280', marginLeft: 6 }}>({prefShort})</span>
+                    )}
+                  </div>
+                )
+              })()}
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 <span style={{ background: '#EFF9F9', color: TEAL, fontSize: '.6875rem', fontWeight: 700, padding: '2px 8px', borderRadius: 99 }}>
                   {typeIcon} {consult.consultation_type}
@@ -1813,16 +1832,10 @@ export default function ClinicianPatient() {
               label="Sex (self-reported)"
               value={consult.patient_sex ? consult.patient_sex.charAt(0).toUpperCase() + consult.patient_sex.slice(1).toLowerCase() : null}
             />
-            {/* Preferred name — surfaces an HNZ "usual" name entry or a
-                clinician-captured preferred name. Noel Round 3 item #10:
-                the clinician needs to see when a patient goes by a name
-                other than the legal one on the record. */}
-            {(nhiCheck?.verification?.preferred_name || nhiCheck?.hnz?.preferred_name) && (
-              <InfoRow
-                label="Preferred name"
-                value={nhiCheck.verification?.preferred_name || nhiCheck.hnz.preferred_name}
-              />
-            )}
+            {/* Preferred name moved to a bracket next to the legal name in
+                the header card (Noel Round 3 2026-12-21). Keeping the row
+                here caused noise + duplication. Full HNZ "usual" name is
+                on the header title tooltip. */}
             <InfoRow label="Weight" value={consult.patient_weight_kg ? `${consult.patient_weight_kg} kg` : null} />
             <InfoRow label="Height" value={consult.patient_height_cm ? `${consult.patient_height_cm} cm` : null} />
             <InfoRow label="Phone" value={consult.patient_phone} />

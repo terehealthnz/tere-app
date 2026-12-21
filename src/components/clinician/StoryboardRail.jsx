@@ -174,14 +174,14 @@ function Header({ patient, onToggleCollapsed, collapsed, isMobile }) {
         {initials}
       </div>
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{
-          fontSize: '.9375rem',
-          fontWeight: 700,
-          lineHeight: 1.2,
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-          whiteSpace: 'nowrap',
-        }}>
+        <div
+          title={name}
+          style={{
+            fontSize: '.9375rem',
+            fontWeight: 700,
+            lineHeight: 1.2,
+            wordBreak: 'break-word',
+          }}>
           {name}
         </div>
         {sub && (
