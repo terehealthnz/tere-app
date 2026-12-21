@@ -142,7 +142,27 @@ export default async function handler(req, res) {
     .eq('id', patient_id)
     .select('id, nhi, nhi_verified_at, nhi_verified_by, nhi_verification_source, gender_nhi, nhi_verified_snapshot')
     .single()
-  if (updateErr) { console.error('[nhi-verify] update failed:', updateErr); return res.status(500).json({ error: 'Server error' }) }
+  if (updateErr) {
+    console.error('[nhi-verify] update failed:', updateErr)
+    // Unique collision on patients.nhi (idx_patients_nhi_unique): another
+    // patient row in the DB already has this NHI. Common in sandbox after
+    // repeated seeds, and real in prod if a patient has two chart records
+    // that need merging. Surface a specific, actionable error to the UI +
+    // the id of the existing holder so an admin can merge if needed.
+    if (updateErr.code === '23505' || /duplicate key|already exists/i.test(updateErr.message || '')) {
+      const { data: existing } = await supabase
+        .from('patients')
+        .select('id, first_name, last_name, date_of_birth, nhi_verified_at')
+        .eq('nhi', patient.nhi_candidate)
+        .maybeSingle()
+      return res.status(409).json({
+        error: 'duplicate_nhi',
+        message: `Another patient record already holds NHI ${patient.nhi_candidate}. Admin can merge the two records; this chart cannot attach the NHI until the duplicate is resolved.`,
+        duplicate_patient: existing || null,
+      })
+    }
+    return res.status(500).json({ error: 'Server error', detail: updateErr.message || null })
+  }
 
   // Promote the verified NHI onto the current consultation too, so every
   // downstream endpoint that stamps consult.patient_nhi onto outbound
