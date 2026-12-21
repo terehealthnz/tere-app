@@ -805,18 +805,23 @@ export default function ClinicianPatient() {
           // Filtered by NHI on the server since radiology_referrals doesn't
           // have a patient_id FK yet (it uses NHI + name + DOB for matching).
           const nhi = pt?.nhi || data?.patient_nhi
-          if (nhi) {
-            // Compliance ask IN-3589 (Noel 2026-10-07): on consult open, refresh
-            // the stored HNZ NHI snapshot and compare against on-row demographics.
-            // Server returns cached data if <24h old (STALE_MS), otherwise does
-            // a live HNZ GET. Drives the deceased/mismatch/stale banners rendered
-            // below InfoRow and gates the prescribe/referral buttons.
+          // IN-3589 Round 3 (Noel Babu 2026-12-20): always fire nhi-refresh
+          // when a patient_id exists — not just when an NHI is already on
+          // file. The reworked /api/nhi-refresh handles three cases:
+          //   (a) NHI present → existing GET Patient/{nhi} snapshot flow
+          //   (b) No NHI + demographics present → provider-initiated $match,
+          //       writes candidate to patients.nhi_candidate for the
+          //       Verify NHI card to render
+          //   (c) Neither → returns insufficient_demographics_for_match
+          if (nhi || pt?.id || data?.patient_id) {
             setNhiBusy(true)
             apiFetch(`/api/nhi-refresh?consultationId=${encodeURIComponent(id)}`, { method: 'POST' })
               .then(r => r.ok ? r.json() : null)
               .then(j => { if (j && j.ok) setNhiCheck(j) })
               .catch(() => {})
               .finally(() => setNhiBusy(false))
+          }
+          if (nhi) {
             apiFetch(`/api/radiology-referrals?patient_nhi=${encodeURIComponent(nhi)}&columns=id,created_at,investigation,urgency,clinical_indication,referral_status,approval_status,provider_name,result_received_at`)
               .then(r => r.json())
               .then(d => setRadReferrals(Array.isArray(d?.referrals) ? d.referrals : []))
