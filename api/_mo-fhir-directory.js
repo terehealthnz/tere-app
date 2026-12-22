@@ -114,8 +114,14 @@ function buildSearchUrl({ name, hpiFac, city }) {
   return `${base}/rest/fhir/HealthcareService?${sp.toString()}`
 }
 
-// Resolve a HealthcareService resource to its in-scope Endpoint (if any).
-// Returns null if no active via_mo_gateway endpoint is attached.
+// Resolve a HealthcareService to the Endpoint we'll actually send to.
+// MO publishes multiple Endpoint resources per HealthcareService — one per
+// receiving-facility shape (GUID, namespace-only, HF-typed). Tony's NZ rule
+// (helpdesk 2026-12-20): use any shape EXCEPT the default base GUID one.
+//
+// We iterate the linked endpoints and return the first via_mo_gateway + active
+// one whose receivingfacility extension has universal-id-type != 'GUID'. If
+// nothing qualifies, return null (treat site as un-addressable via MO).
 function resolveMoGatewayEndpoint(hs, endpointIndex) {
   const refs = Array.isArray(hs.endpoint) ? hs.endpoint : []
   for (const ref of refs) {
@@ -127,6 +133,10 @@ function resolveMoGatewayEndpoint(hs, endpointIndex) {
     const code = ep.connectionType?.code
       || ep.connectionType?.coding?.[0]?.code
     if (code !== VIA_MO_GATEWAY) continue
+    // Only return this endpoint if its receivingfacility is a usable (non-GUID)
+    // shape — otherwise skip to the next candidate.
+    const recv = extractReceivingFacility(ep)
+    if (!recv) continue
     return ep
   }
   return null
