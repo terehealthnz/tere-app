@@ -272,8 +272,23 @@ export default async function handler(req, res) {
       correlation_id:     correlationId,
     })
   } catch (err) {
+    // Surface the underlying cause chain — undici wraps TLS failures in a
+    // generic "fetch failed" with the real reason on .cause. Without this
+    // we can't tell a handshake failure from a DNS failure from a timeout.
+    const causeChain = []
+    let cur = err
+    while (cur && causeChain.length < 5) {
+      causeChain.push({
+        name:    cur.name || null,
+        message: cur.message || null,
+        code:    cur.code || null,
+      })
+      cur = cur.cause
+    }
+    console.error('[mo-fhir-directory] lookup failed', JSON.stringify(causeChain))
     return res.status(500).json({
       error:          err.message || 'MO directory lookup failed',
+      cause_chain:    causeChain,
       correlation_id: correlationId,
     })
   }
