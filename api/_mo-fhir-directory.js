@@ -254,8 +254,61 @@ export default async function handler(req, res) {
 
   const action = (req.query?.action || '').toString()
 
+  // Diag action: report what cert/key the serverless function actually
+  // loaded, so we can tell if the env vars are swapped / corrupted /
+  // mismatched without leaking the private material.
+  if (req.method === 'GET' && action === 'cert_diag') {
+    try {
+      const certB64 = process.env.MO_FHIR_DIR_CLIENT_CERT_B64 || ''
+      const keyB64  = process.env.MO_FHIR_DIR_CLIENT_KEY_B64  || ''
+      const cert    = Buffer.from(certB64, 'base64').toString('utf8')
+      const key     = Buffer.from(keyB64,  'base64').toString('utf8')
+      const { createHash } = await import('node:crypto')
+      const certSha256 = createHash('sha256').update(cert).digest('hex')
+      const keySha256  = createHash('sha256').update(key).digest('hex')
+      const { X509Certificate, createPrivateKey, createPublicKey } = await import('node:crypto')
+      let certSubject = null, certIssuer = null, certValidFrom = null, certValidTo = null, certModulusMd5 = null
+      let keyType = null, keyModulusMd5 = null, modulusMatch = null
+      try {
+        const x = new X509Certificate(cert)
+        certSubject   = x.subject
+        certIssuer    = x.issuer
+        certValidFrom = x.validFrom
+        certValidTo   = x.validTo
+        const pub = createPublicKey(x.publicKey)
+        certModulusMd5 = createHash('md5').update(pub.export({ format: 'der', type: 'spki' })).digest('hex')
+      } catch (e) { certSubject = `PARSE_ERROR: ${e.message}` }
+      try {
+        const k = createPrivateKey(key)
+        keyType = k.asymmetricKeyType
+        const pubFromKey = createPublicKey(k)
+        keyModulusMd5 = createHash('md5').update(pubFromKey.export({ format: 'der', type: 'spki' })).digest('hex')
+      } catch (e) { keyType = `PARSE_ERROR: ${e.message}` }
+      if (certModulusMd5 && keyModulusMd5) modulusMatch = certModulusMd5 === keyModulusMd5
+      return res.status(200).json({
+        cert_env_length:   certB64.length,
+        key_env_length:    keyB64.length,
+        cert_pem_sha256:   certSha256,
+        key_pem_sha256:    keySha256,
+        cert_pem_head:     cert.split('\n')[0] || null,
+        key_pem_head:      key.split('\n')[0]  || null,
+        cert_subject:      certSubject,
+        cert_issuer:       certIssuer,
+        cert_valid_from:   certValidFrom,
+        cert_valid_to:     certValidTo,
+        cert_modulus_md5:  certModulusMd5,
+        key_type:          keyType,
+        key_modulus_md5:   keyModulusMd5,
+        modulus_match:     modulusMatch,
+        base_url:          (process.env.MO_FHIR_DIR_BASE_URL || '').slice(0, 80),
+      })
+    } catch (err) {
+      return res.status(500).json({ error: err.message })
+    }
+  }
+
   if (req.method !== 'GET' || action !== 'lookup_recipient') {
-    return res.status(400).json({ error: 'Unsupported method/action; use GET ?action=lookup_recipient' })
+    return res.status(400).json({ error: 'Unsupported method/action; use GET ?action=lookup_recipient or ?action=cert_diag' })
   }
 
   const name   = (req.query?.name   || '').toString().trim() || null
