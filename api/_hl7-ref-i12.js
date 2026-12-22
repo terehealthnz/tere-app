@@ -83,13 +83,31 @@ function chunkBase64(s, size = 80) {
 function buildMSH({ messageControlId, sendingFacility, receivingApplication, receivingFacility, timestamp }) {
   // MSH-1 is the field separator itself, MSH-2 is the encoding characters.
   // Everything after follows the standard field order.
+  //
+  // receivingFacility accepts:
+  //   - a string (legacy: single namespace-id, e.g. destination.mo_address)
+  //   - an object { namespace_id, universal_id, id_type } (HD data type)
+  //     per HL7 v2.5.1 2.A.35. Used when the MO FHIR directory supplies
+  //     all three components so the receiver can disambiguate.
+  // String form goes through escapeField. Object form builds the HD
+  // component string with per-component escaping so the ^ separators
+  // survive (escapeField would otherwise escape them to \S\).
+  let msh6 = ''
+  if (receivingFacility && typeof receivingFacility === 'object') {
+    const ns  = escapeField(receivingFacility.namespace_id || '')
+    const uni = escapeField(receivingFacility.universal_id || '')
+    const typ = escapeField(receivingFacility.id_type || '')
+    msh6 = uni || typ ? `${ns}${COMP_SEP}${uni}${COMP_SEP}${typ}` : ns
+  } else {
+    msh6 = escapeField(receivingFacility || '')
+  }
   return [
     'MSH',
     `${COMP_SEP}${REP_SEP}${ESCAPE}${SUBCOMP}`,                             // MSH-2 encoding chars
     'Tere',                                                                  // MSH-3 Sending Application
     escapeField(sendingFacility || 'G11238-E'),                              // MSH-4 Sending Facility (Tere HPI-O)
     escapeField(receivingApplication || 'Medtech'),                          // MSH-5 Receiving Application
-    escapeField(receivingFacility || ''),                                    // MSH-6 Receiving Facility (destination.mo_address)
+    msh6,                                                                    // MSH-6 Receiving Facility
     hl7Ts(timestamp || new Date()),                                          // MSH-7 Date/Time of Message
     '',                                                                      // MSH-8 Security (unused)
     'REF^I12^REF_I12',                                                       // MSH-9 Message Type
@@ -284,6 +302,7 @@ export function buildRefI12({
   txtContent,
   closingNote,
   messageControlId,
+  receivingFacility,
 } = {}) {
   if (!patient)     throw new Error('buildRefI12: patient is required')
   if (!destination) throw new Error('buildRefI12: destination is required')
@@ -291,10 +310,16 @@ export function buildRefI12({
 
   const controlId = messageControlId || `TERE${Date.now()}${Math.floor(Math.random() * 10000)}`
 
+  // receivingFacility override lets the caller supply directory-resolved
+  // MSH-6 addressing (plain namespace-id string OR { namespace_id,
+  // universal_id, id_type } HD object). When omitted we fall back to the
+  // manually-seeded destination.mo_address — preserves the legacy path.
+  const msh6 = receivingFacility != null ? receivingFacility : destination.mo_address
+
   const segments = [
     buildMSH({
       messageControlId: controlId,
-      receivingFacility: destination.mo_address,
+      receivingFacility: msh6,
       receivingApplication: destination.pms_vendor === 'medtech_evolution' ? 'Evolution'
         : destination.pms_vendor === 'medtech32' ? 'Medtech32'
         : destination.pms_vendor === 'mypractice' ? 'MyPractice'

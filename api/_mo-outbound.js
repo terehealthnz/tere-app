@@ -18,8 +18,11 @@
 // are enforced inline.
 
 import { createClient } from '@supabase/supabase-js'
+import { randomUUID } from 'node:crypto'
 import { guardProvider } from './_auth.js'
 import { buildRefI12 } from './_hl7-ref-i12.js'
+import { lookupRecipient } from './_mo-fhir-directory.js'
+import { writeAuditEvent } from './_audit-write.js'
 
 function admin() {
   return createClient(
@@ -112,6 +115,92 @@ export default async function handler(req, res) {
           .from('mo_destinations').select('*').eq('id', destinationId).maybeSingle()
         if (!destination) return res.status(404).json({ error: 'Destination not found' })
 
+        // ── MO FHIR directory lookup at queue time ────────────────────────
+        // Tony Cruice (MO helpdesk 2026-12-21): the directory is designed
+        // to be called at message-authoring time, not pre-synced into
+        // mo_destinations. We look up the receiving site now and use the
+        // directory-reported MSH-6 addressing. If the directory is down we
+        // fall back to the manually-seeded destination.mo_address so a
+        // network blip doesn't block a send. If the directory says the
+        // site exists but has no via_mo_gateway endpoint, we refuse to
+        // queue — sending anyway would just bounce.
+        const directoryCorrelationId = randomUUID()
+        let msh6Source = 'manual'
+        let directoryFallbackReason = null
+        let matchedCandidate = null
+        let directoryResult = null
+        try {
+          directoryResult = await lookupRecipient({
+            name:          destination.practice_name,
+            hpiFac:        destination.hpi_fac || undefined,
+            correlationId: directoryCorrelationId,
+          })
+        } catch (lookupErr) {
+          console.warn('[mo-outbound] directory lookup threw', lookupErr?.message || lookupErr)
+          directoryResult = { ok: false, error: lookupErr?.message || 'lookup threw' }
+        }
+
+        if (directoryResult?.ok && directoryResult.addressable && directoryResult.candidates?.length > 0) {
+          // Prefer the candidate whose hpi_fac matches the destination row
+          // (when we have an hpi_fac on file). Otherwise take the first.
+          matchedCandidate = destination.hpi_fac
+            ? directoryResult.candidates.find(c => c.hpi_fac === destination.hpi_fac) || directoryResult.candidates[0]
+            : directoryResult.candidates[0]
+          msh6Source = 'directory'
+        } else if (directoryResult?.ok && !directoryResult.addressable) {
+          // Directory responded but site has no via_mo_gateway endpoint.
+          // Refuse to queue — the provider UI should surface this so the
+          // clinician picks a different destination or escalates.
+          await writeAuditEvent(req, auth, {
+            event_type:      'mo.outbound.directory_lookup',
+            consultation_id: consultation.id,
+            resource_type:   'mo_destinations',
+            resource_id:     destination.id,
+            metadata: {
+              correlation_id:     directoryCorrelationId,
+              destination_id:     destination.id,
+              destination_hpi_fac: destination.hpi_fac || null,
+              destination_name:   destination.practice_name,
+              outcome:            'not_addressable',
+              raw_match_count:    directoryResult.raw_match_count || 0,
+              filtered_out_count: directoryResult.filtered_out_count || 0,
+            },
+          }).catch(() => {})
+          return res.status(409).json({
+            error: 'Recipient not MO-addressable',
+            directory_result: {
+              raw_match_count:    directoryResult.raw_match_count || 0,
+              filtered_out_count: directoryResult.filtered_out_count || 0,
+            },
+          })
+        } else {
+          // Lookup failed (network / TLS / 5xx) — fall back to the manually-
+          // seeded mo_address on the destination row so a directory outage
+          // doesn't block sends.
+          msh6Source = 'fallback'
+          directoryFallbackReason = directoryResult?.error
+            ? `${directoryResult.status ? `HTTP ${directoryResult.status}: ` : ''}${directoryResult.error}`.slice(0, 500)
+            : 'directory lookup returned no result'
+          console.warn('[mo-outbound] directory lookup failed, falling back to destination.mo_address:', directoryFallbackReason)
+        }
+
+        // Compute the MSH-6 override we hand to the HL7 builder. For
+        // directory candidates with universal-id + id-type, pass the HD
+        // tuple so MSH-6 renders as namespace^universal^type. Otherwise
+        // pass the namespace-id as a bare string (legacy shape).
+        let receivingFacility = null
+        if (matchedCandidate) {
+          if (matchedCandidate.msh6_universal_id && matchedCandidate.msh6_id_type) {
+            receivingFacility = {
+              namespace_id: matchedCandidate.msh6_namespace_id || '',
+              universal_id: matchedCandidate.msh6_universal_id,
+              id_type:      matchedCandidate.msh6_id_type,
+            }
+          } else {
+            receivingFacility = matchedCandidate.msh6_namespace_id || destination.mo_address
+          }
+        }
+
         // Rehydrate patient row (or fall back to consult-denormalised fields).
         let patient = null
         if (consultation.patient_id) {
@@ -170,6 +259,7 @@ export default async function handler(req, res) {
           pdfBytes,
           txtContent,
           closingNote,
+          receivingFacility,  // null when matchedCandidate missing — builder falls back to destination.mo_address
         })
 
         const { data: inserted, error: insErr } = await supabase
@@ -184,10 +274,37 @@ export default async function handler(req, res) {
             status: 'queued',
             created_by_provider_id: provider.id,
             is_practice: !!consultation.is_practice,
+            // Directory-lookup provenance (see 2026-12-22_mo_outbound_directory_fields.sql)
+            msh6_source:               msh6Source,
+            directory_correlation_id:  directoryCorrelationId,
+            directory_matched_hpi_fac: matchedCandidate?.hpi_fac || null,
+            directory_fallback_reason: directoryFallbackReason,
           })
           .select()
           .single()
         if (insErr) return res.status(500).json({ error: insErr.message })
+
+        await writeAuditEvent(req, auth, {
+          event_type:      'mo.outbound.directory_lookup',
+          consultation_id: consultation.id,
+          resource_type:   'mo_outbound_messages',
+          resource_id:     inserted.id,
+          metadata: {
+            correlation_id:            directoryCorrelationId,
+            destination_id:            destination.id,
+            destination_hpi_fac:       destination.hpi_fac || null,
+            destination_name:          destination.practice_name,
+            msh6_source:               msh6Source,
+            matched_hpi_fac:           matchedCandidate?.hpi_fac || null,
+            msh6_namespace_id:         matchedCandidate?.msh6_namespace_id || null,
+            msh6_universal_id:         matchedCandidate?.msh6_universal_id || null,
+            msh6_id_type:              matchedCandidate?.msh6_id_type || null,
+            fallback_used:             msh6Source === 'fallback',
+            directory_fallback_reason: directoryFallbackReason,
+            raw_match_count:           directoryResult?.raw_match_count ?? null,
+            filtered_out_count:        directoryResult?.filtered_out_count ?? null,
+          },
+        }).catch(() => {})
 
         return res.status(200).json({ message: inserted })
       }
