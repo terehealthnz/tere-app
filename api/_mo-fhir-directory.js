@@ -1,0 +1,234 @@
+// Medical-Objects FHIR directory lookup.
+//
+// Looks up a receiving site (practice/service) in the MO FHIR directory
+// at message-authoring time so an outbound HL7 (REF^I12 GP letter,
+// ORU^R01 report, future ORM^O01 lab eOrder) can target the correct
+// MSH-5|MSH-6 address.
+//
+// Tony Cruice (MO helpdesk 2026-12-21) confirmed:
+//   - no rate limiting but NOT a bulk-update mechanism
+//   - no pagination on HealthcareService
+//   - only use HealthcareService whose active Endpoint has
+//     connectionType=via_mo_gateway (there is no alternative pathway in NZ)
+//
+// Transport: mTLS using the dev client cert MO issued against our CSR
+//   (CN: "Development: Tere Health"). Cert + key are base64-encoded PEM
+//   in env vars so Vercel serverless can load them cold.
+//
+// Actions:
+//   GET ?action=lookup_recipient&name=...&hpi_fac=...&city=...
+//     Returns { addressable, candidates[], raw_match_count }.
+//     candidates are filtered to only the via_mo_gateway subset. If all
+//     matches fail the filter, addressable=false with the raw_match_count
+//     so the UI can surface "found but not MO-addressable" cleanly.
+//
+// Auth: guardProvider — any authed clinician (used during compose/send).
+// Audit: writeAuditEvent per lookup for HIPC/NZ-health traceability.
+
+import { guardProvider } from './_auth.js'
+import { writeAuditEvent } from './_audit-write.js'
+
+const VIA_MO_GATEWAY = 'via_mo_gateway'
+const LOOKUP_TIMEOUT_MS = 5000
+const MAX_CANDIDATES = 25
+
+let cachedDispatcher = null
+async function getDispatcher() {
+  if (cachedDispatcher) return cachedDispatcher
+  const certB64 = process.env.MO_FHIR_DIR_CLIENT_CERT_B64
+  const keyB64  = process.env.MO_FHIR_DIR_CLIENT_KEY_B64
+  if (!certB64 || !keyB64) {
+    throw new Error('MO_FHIR_DIR_CLIENT_CERT_B64 / MO_FHIR_DIR_CLIENT_KEY_B64 not configured')
+  }
+  const cert = Buffer.from(certB64, 'base64').toString('utf8')
+  const key  = Buffer.from(keyB64,  'base64').toString('utf8')
+  const { Agent } = await import('undici')
+  cachedDispatcher = new Agent({
+    connect: { cert, key, rejectUnauthorized: true },
+    connectTimeout: LOOKUP_TIMEOUT_MS,
+    headersTimeout: LOOKUP_TIMEOUT_MS,
+    bodyTimeout:    LOOKUP_TIMEOUT_MS,
+  })
+  return cachedDispatcher
+}
+
+// Build the HealthcareService search URL. Exposed so handler + tests can
+// log it without re-deriving. Query params are intentionally minimal
+// because MO's directory doesn't paginate — we want the server to return
+// the full in-scope Bundle.
+function buildSearchUrl({ name, hpiFac, city }) {
+  const base = (process.env.MO_FHIR_DIR_BASE_URL || '').replace(/\/+$/, '')
+  if (!base) throw new Error('MO_FHIR_DIR_BASE_URL not configured')
+  const sp = new URLSearchParams()
+  if (name)   sp.set('name', name)
+  if (hpiFac) sp.set('identifier', `https://standards.digital.health.nz/ns/hpi-facility-id|${hpiFac}`)
+  if (city)   sp.set('address-city', city)
+  // Pull each HealthcareService's referenced Endpoint resources into the
+  // same Bundle so we don't have to chase references.
+  sp.set('_include', 'HealthcareService:endpoint')
+  return `${base}/HealthcareService?${sp.toString()}`
+}
+
+// Resolve a HealthcareService resource to its in-scope Endpoint (if any).
+// Returns null if no active via_mo_gateway endpoint is attached.
+function resolveMoGatewayEndpoint(hs, endpointIndex) {
+  const refs = Array.isArray(hs.endpoint) ? hs.endpoint : []
+  for (const ref of refs) {
+    const id = ref?.reference?.replace(/^Endpoint\//, '')
+    if (!id) continue
+    const ep = endpointIndex.get(id)
+    if (!ep) continue
+    if (ep.status && ep.status !== 'active') continue
+    const code = ep.connectionType?.code
+      || ep.connectionType?.coding?.[0]?.code
+    if (code !== VIA_MO_GATEWAY) continue
+    return ep
+  }
+  return null
+}
+
+function normaliseCandidate(hs, endpoint) {
+  const org = (hs.providedBy && (hs.providedBy.display || hs.providedBy.reference)) || null
+  const city = hs.location?.[0]?.extension?.find?.(() => false) // placeholder: location is Reference, not inline
+    || null
+  // Address lives on Location, not HealthcareService. With _include we
+  // only guarantee Endpoint; Location would need a separate _include.
+  // Surface what we have and let the UI prompt for the rest.
+  return {
+    hpi_fac:              hs.identifier?.find(i => /hpi-facility/i.test(i.system || ''))?.value || null,
+    practice_name:        hs.name || null,
+    providing_org:        org,
+    endpoint_address:     endpoint.address || null,
+    endpoint_name:        endpoint.name || null,
+    endpoint_pms_vendor:  endpoint.extension?.find?.(e => /pms[-_]?vendor/i.test(e.url || ''))?.valueString || null,
+    endpoint_identifier:  endpoint.identifier?.[0]?.value || null,
+    endpoint_connection:  endpoint.connectionType?.code || endpoint.connectionType?.coding?.[0]?.code || null,
+  }
+}
+
+async function lookupRecipient({ name, hpiFac, city, correlationId }) {
+  const url = buildSearchUrl({ name, hpiFac, city })
+  const dispatcher = getDispatcher()
+
+  const ac = new AbortController()
+  const t = setTimeout(() => ac.abort(), LOOKUP_TIMEOUT_MS)
+  let res, text
+  try {
+    res = await fetch(url, {
+      method:  'GET',
+      headers: {
+        Accept:             'application/fhir+json',
+        'User-Agent':       'TereHealth/1.0 (server; MO FHIR directory client)',
+        'X-Correlation-Id': correlationId,
+      },
+      dispatcher,
+      signal: ac.signal,
+    })
+    text = await res.text()
+  } finally {
+    clearTimeout(t)
+  }
+
+  if (!res.ok) {
+    return {
+      ok:    false,
+      status: res.status,
+      error:  `MO directory HTTP ${res.status}`,
+      body:   text.slice(0, 1000),
+      url,
+    }
+  }
+
+  let bundle = null
+  try { bundle = JSON.parse(text) } catch {
+    return { ok: false, status: res.status, error: 'MO directory returned non-JSON', body: text.slice(0, 500), url }
+  }
+  if (bundle?.resourceType !== 'Bundle') {
+    return { ok: false, status: res.status, error: 'MO directory response not a Bundle', url }
+  }
+
+  const entries   = Array.isArray(bundle.entry) ? bundle.entry : []
+  const resources = entries.map(e => e.resource).filter(Boolean)
+  const services  = resources.filter(r => r.resourceType === 'HealthcareService')
+  const endpoints = resources.filter(r => r.resourceType === 'Endpoint')
+  const endpointIndex = new Map(endpoints.map(e => [e.id, e]))
+
+  const candidates = []
+  for (const hs of services) {
+    const ep = resolveMoGatewayEndpoint(hs, endpointIndex)
+    if (!ep) continue
+    candidates.push(normaliseCandidate(hs, ep))
+    if (candidates.length >= MAX_CANDIDATES) break
+  }
+
+  return {
+    ok:                 true,
+    addressable:        candidates.length > 0,
+    candidates,
+    raw_match_count:    services.length,
+    filtered_out_count: services.length - candidates.length,
+    url,
+  }
+}
+
+export default async function handler(req, res) {
+  const auth = await guardProvider(req, res)
+  if (!auth) return
+
+  const action = (req.query?.action || '').toString()
+
+  if (req.method !== 'GET' || action !== 'lookup_recipient') {
+    return res.status(400).json({ error: 'Unsupported method/action; use GET ?action=lookup_recipient' })
+  }
+
+  const name   = (req.query?.name   || '').toString().trim() || null
+  const hpiFac = (req.query?.hpi_fac || req.query?.hpiFac || '').toString().trim() || null
+  const city   = (req.query?.city   || '').toString().trim() || null
+  if (!name && !hpiFac && !city) {
+    return res.status(400).json({ error: 'At least one of name, hpi_fac, city is required' })
+  }
+
+  const { randomUUID } = await import('node:crypto')
+  const correlationId = randomUUID()
+
+  try {
+    const result = await lookupRecipient({ name, hpiFac, city, correlationId })
+
+    // Fire-and-forget audit; never block the lookup on log failures.
+    writeAuditEvent(req, auth, {
+      event_type:    'mo.directory.lookup',
+      resource_type: 'mo_fhir_directory',
+      metadata: {
+        query:              { name, hpi_fac: hpiFac, city },
+        correlation_id:     correlationId,
+        ok:                 result.ok,
+        addressable:        result.addressable || false,
+        raw_match_count:    result.raw_match_count || 0,
+        filtered_out_count: result.filtered_out_count || 0,
+      },
+    }).catch(() => {})
+
+    if (!result.ok) {
+      return res.status(502).json({
+        error:          result.error,
+        status:         result.status,
+        correlation_id: correlationId,
+      })
+    }
+    return res.status(200).json({
+      addressable:        result.addressable,
+      candidates:         result.candidates,
+      raw_match_count:    result.raw_match_count,
+      filtered_out_count: result.filtered_out_count,
+      correlation_id:     correlationId,
+    })
+  } catch (err) {
+    return res.status(500).json({
+      error:          err.message || 'MO directory lookup failed',
+      correlation_id: correlationId,
+    })
+  }
+}
+
+// Exported for tests / other server modules (e.g. _mo-outbound enqueue).
+export { lookupRecipient, buildSearchUrl }

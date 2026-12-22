@@ -1813,6 +1813,152 @@ function computeAdminDrift(stored, shaped) {
   return diffs.length ? diffs : null
 }
 
+// AdminMoDirectoryPanel — admin diag surface for the Medical-Objects FHIR
+// directory (/api/mo-fhir-directory). Looks up a receiving site at
+// message-authoring time and renders the via_mo_gateway-filtered candidate
+// list + raw/filtered counts.
+//
+// Tony Cruice (MO helpdesk 2026-12-21): directory is not a bulk-update
+// mechanism — this panel is for compose-time verification, not for mirroring
+// MO into our DB.
+function AdminMoDirectoryPanel() {
+  const [name, setName] = React.useState('')
+  const [hpiFac, setHpiFac] = React.useState('')
+  const [city, setCity] = React.useState('')
+  const [busy, setBusy] = React.useState(false)
+  const [result, setResult] = React.useState(null)
+  const [error, setError] = React.useState('')
+
+  async function runLookup() {
+    const n = name.trim()
+    const h = hpiFac.trim()
+    const c = city.trim()
+    if (!n && !h && !c) {
+      setError('Enter at least one of name, HPI-FAC, or city.')
+      return
+    }
+    setBusy(true); setError(''); setResult(null)
+    try {
+      const qs = new URLSearchParams({ action: 'lookup_recipient' })
+      if (n) qs.set('name', n)
+      if (h) qs.set('hpi_fac', h)
+      if (c) qs.set('city', c)
+      const r = await apiFetch(`/api/mo-fhir-directory?${qs.toString()}`)
+      const j = await r.json()
+      if (!r.ok) { setError(j?.error || `HTTP ${r.status}`); return }
+      setResult(j)
+    } catch (e) {
+      setError(e.message || 'Network error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const panel = { background:'white', borderRadius:12, padding:'1.25rem', border:'1px solid #E2E8F0', marginBottom:'1rem' }
+  const label = { fontSize:'.6875rem', fontWeight:700, color:'#6B7280', textTransform:'uppercase', letterSpacing:'.04em', marginBottom:'.25rem' }
+  const inputStyle = { padding:'8px 12px', border:'1.5px solid #E2E8F0', borderRadius:8, fontSize:'.9375rem', fontFamily:'Plus Jakarta Sans, sans-serif', width:'100%' }
+  const btnStyle = { background:'#0B6E76', color:'white', border:'none', padding:'8px 16px', borderRadius:8, fontSize:'.875rem', fontWeight:700, cursor: busy ? 'wait' : 'pointer', opacity: busy ? 0.7 : 1 }
+
+  return (
+    <div>
+      <div style={panel}>
+        <div style={{ fontSize:'1rem', fontWeight:700, color:'#0D2B45', marginBottom:'.25rem' }}>MO FHIR Directory</div>
+        <div style={{ fontSize:'.8125rem', color:'#6B7280', marginBottom:'1rem' }}>
+          Live HealthcareService lookup against the Medical-Objects FHIR directory. Returns only candidates whose active Endpoint has connectionType=via_mo_gateway (no alternative routing path exists in NZ per MO helpdesk 2026-12-21). At least one filter is required.
+        </div>
+
+        <div style={{ display:'grid', gridTemplateColumns:'2fr 1fr 1fr auto', gap:12, alignItems:'end', marginBottom:'1rem' }}>
+          <div>
+            <div style={label}>Practice name</div>
+            <input style={inputStyle} value={name} onChange={e => setName(e.target.value)} placeholder="Renwick Medical Centre" />
+          </div>
+          <div>
+            <div style={label}>HPI-FAC</div>
+            <input style={inputStyle} value={hpiFac} onChange={e => setHpiFac(e.target.value)} placeholder="G12345-A" />
+          </div>
+          <div>
+            <div style={label}>City</div>
+            <input style={inputStyle} value={city} onChange={e => setCity(e.target.value)} placeholder="Blenheim" />
+          </div>
+          <button type="button" onClick={runLookup} disabled={busy} style={btnStyle}>
+            {busy ? 'Looking up...' : 'Look up'}
+          </button>
+        </div>
+
+        {error && (
+          <div style={{ background:'#FEF2F2', border:'1px solid #FCA5A5', color:'#991B1B', padding:'10px 12px', borderRadius:8, fontSize:'.875rem' }}>
+            {error}
+          </div>
+        )}
+      </div>
+
+      {result && <MoDirectoryResultCard result={result} />}
+    </div>
+  )
+}
+
+function MoDirectoryResultCard({ result }) {
+  const panel = { background:'white', borderRadius:12, padding:'1.25rem', border:'1px solid #E2E8F0', marginBottom:'1rem' }
+  const row = { display:'grid', gridTemplateColumns:'160px 1fr', gap:8, padding:'6px 0', borderBottom:'1px solid #F3F4F6', fontSize:'.875rem' }
+  const rowLabel = { fontSize:'.75rem', fontWeight:700, color:'#6B7280', textTransform:'uppercase', letterSpacing:'.04em' }
+  const mono = { fontFamily:'ui-monospace, SFMono-Regular, monospace', fontSize:'.8125rem', color:'#111' }
+
+  const rawCount    = result.raw_match_count || 0
+  const okCount     = result.candidates?.length || 0
+  const filteredOut = result.filtered_out_count || 0
+
+  const banner = result.addressable
+    ? { background:'#ECFDF5', border:'1px solid #6EE7B7', color:'#065F46', label: 'Addressable via MO' }
+    : (rawCount > 0
+        ? { background:'#FFFBEB', border:'1px solid #FCD34D', color:'#92400E', label: 'Found, but none via MO gateway' }
+        : { background:'#F3F4F6', border:'1px solid #D1D5DB', color:'#374151', label: 'No matches' }
+      )
+
+  return (
+    <div style={panel}>
+      <div style={{ display:'flex', alignItems:'center', gap:12, marginBottom:'1rem' }}>
+        <div style={{ ...banner, padding:'6px 12px', borderRadius:999, fontSize:'.8125rem', fontWeight:700 }}>
+          {banner.label}
+        </div>
+        <div style={{ fontSize:'.8125rem', color:'#6B7280' }}>
+          {okCount} candidate{okCount === 1 ? '' : 's'} · {rawCount} raw match{rawCount === 1 ? '' : 'es'}
+          {filteredOut > 0 && <> · {filteredOut} filtered (non-MO gateway)</>}
+        </div>
+        {result.correlation_id && (
+          <div style={{ fontSize:'.6875rem', color:'#9CA3AF', fontFamily:'ui-monospace, monospace' }}>
+            {result.correlation_id.slice(0, 8)}
+          </div>
+        )}
+      </div>
+
+      {okCount === 0 && (
+        <div style={{ fontSize:'.875rem', color:'#6B7280', padding:'1rem', background:'#F9FAFB', borderRadius:8 }}>
+          {rawCount > 0
+            ? 'MO returned matches but none expose an active via_mo_gateway Endpoint. Provider UI should surface "no MO path, send via alt rail" for these sites.'
+            : 'No HealthcareService entries matched. Broaden the query or confirm the HPI-FAC with the practice.'}
+        </div>
+      )}
+
+      {result.candidates?.map((c, i) => (
+        <div key={i} style={{ padding:'12px', background:'#F9FAFB', borderRadius:8, marginBottom:8 }}>
+          <div style={{ fontSize:'.9375rem', fontWeight:700, color:'#0D2B45', marginBottom:4 }}>
+            {c.practice_name || '(unnamed service)'}
+          </div>
+          {c.providing_org && (
+            <div style={{ fontSize:'.8125rem', color:'#6B7280', marginBottom:8 }}>{c.providing_org}</div>
+          )}
+          <div style={row}><div style={rowLabel}>HPI-FAC</div><div style={mono}>{c.hpi_fac || '—'}</div></div>
+          <div style={row}><div style={rowLabel}>MO Address</div><div style={mono}>{c.endpoint_address || '—'}</div></div>
+          <div style={row}><div style={rowLabel}>Endpoint name</div><div>{c.endpoint_name || '—'}</div></div>
+          <div style={row}><div style={rowLabel}>Endpoint identifier</div><div style={mono}>{c.endpoint_identifier || '—'}</div></div>
+          <div style={row}><div style={rowLabel}>PMS vendor</div><div>{c.endpoint_pms_vendor || '—'}</div></div>
+          <div style={{ ...row, borderBottom:'none' }}><div style={rowLabel}>Connection type</div><div style={mono}>{c.endpoint_connection || '—'}</div></div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function NhiResultCard({ result, showRaw, setShowRaw, storedPatient }) {
   const panel = { background:'white', borderRadius:12, padding:'1.25rem', border:'1px solid #E2E8F0', marginBottom:'1rem' }
   const label = { fontSize:'.6875rem', fontWeight:700, color:'#6B7280', textTransform:'uppercase', letterSpacing:'.04em', marginBottom:'.25rem' }
@@ -9297,6 +9443,7 @@ function AdminBody() {
               return <><ProviderSessionsPanel /><ResultsFollowupPanel /><EmergencyEscalationsPanel /><PrescribingSurveillancePanel /><PrescriptionTemplatesPanel /><CgmMeetingsPanel /><AuditLogPanel /><ComplaintThemesPanel /><ConflictOfInterestPanel /><HpiQueryAudit /><Hl7ReceiveAudit /><Section22fReport /><ControlledDrugsRegister /><ComplaintsPanel /><IncidentsPanel /><BreachPanel /></>
             case 'hpi':        return <AdminHpiLookupPanel />
             case 'nhi':        return <AdminNhiLookupPanel />
+            case 'mo_directory': return <AdminMoDirectoryPanel />
             case 'acc':        return <><ReclassificationsPanel /><AccClaimsSection /></>
             case 'employers':  return <EmployersPanel orgTypeFilter="employer" />
             case 'arc':        return <EmployersPanel orgTypeFilter="aged_care" />

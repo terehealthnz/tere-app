@@ -75,6 +75,7 @@ const GROUPS = [
       { label: 'PSOs & Standing Orders', type: 'route', value: '/clinician/pso' },
       { label: 'HPI Lookup',           type: 'tab',   value: 'hpi' },
       { label: 'NHI Lookup',           type: 'tab',   value: 'nhi' },
+      { label: 'MO Directory',         type: 'tab',   value: 'mo_directory' },
       { label: 'GP letters',           type: 'tab',   value: 'gp_letters', badgeKey: 'gp_letters' },
       { label: 'PHO QI',               type: 'route', value: '/clinician/admin/pho-qi' },
     ],
