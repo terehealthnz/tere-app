@@ -52,10 +52,13 @@ async function getDispatcher() {
   return cachedDispatcher
 }
 
-// Build the HealthcareService search URL. Exposed so handler + tests can
-// log it without re-deriving. Query params are intentionally minimal
-// because MO's directory doesn't paginate — we want the server to return
-// the full in-scope Bundle.
+// Build the HealthcareService search URL per Tony Cruice's NZ instructions
+// (MO helpdesk 2026-12-20): FHIR root is /rest/fhir; location.address-country=NZ
+// is REQUIRED; include Location/Endpoint/providedBy so the full picture
+// lands in one Bundle (no pagination exists on this directory).
+//
+// MO_FHIR_DIR_BASE_URL is just the host (e.g. https://hd-...medical-objects.com.au);
+// we append /rest/fhir in code so the env stays symmetric with other MO envs.
 function buildSearchUrl({ name, hpiFac, city }) {
   const base = (process.env.MO_FHIR_DIR_BASE_URL || '').replace(/\/+$/, '')
   if (!base) throw new Error('MO_FHIR_DIR_BASE_URL not configured')
@@ -63,10 +66,14 @@ function buildSearchUrl({ name, hpiFac, city }) {
   if (name)   sp.set('name', name)
   if (hpiFac) sp.set('identifier', `https://standards.digital.health.nz/ns/hpi-facility-id|${hpiFac}`)
   if (city)   sp.set('address-city', city)
-  // Pull each HealthcareService's referenced Endpoint resources into the
-  // same Bundle so we don't have to chase references.
-  sp.set('_include', 'HealthcareService:endpoint')
-  return `${base}/HealthcareService?${sp.toString()}`
+  // Required by MO's NZ directory — without this the server refuses the query.
+  sp.set('location.address-country', 'NZ')
+  // Pull Location + Endpoint + providedBy into the same Bundle.
+  // URLSearchParams keeps repeated keys, which is what FHIR _include wants.
+  sp.append('_include', 'HealthcareService:location')
+  sp.append('_include', 'HealthcareService:endpoint')
+  sp.append('_include', 'HealthcareService:providedBy')
+  return `${base}/rest/fhir/HealthcareService?${sp.toString()}`
 }
 
 // Resolve a HealthcareService resource to its in-scope Endpoint (if any).
@@ -87,22 +94,60 @@ function resolveMoGatewayEndpoint(hs, endpointIndex) {
   return null
 }
 
-function normaliseCandidate(hs, endpoint) {
-  const org = (hs.providedBy && (hs.providedBy.display || hs.providedBy.reference)) || null
-  const city = hs.location?.[0]?.extension?.find?.(() => false) // placeholder: location is Reference, not inline
-    || null
-  // Address lives on Location, not HealthcareService. With _include we
-  // only guarantee Endpoint; Location would need a separate _include.
-  // Surface what we have and let the UI prompt for the rest.
+// Extract the receiving facility addressing for MSH-6 from an Endpoint.
+// Tony: there are multiple au-receivingfacility extensions on an Endpoint;
+// ALL are valid for NZ MSH-6 EXCEPT the default base GUID one (e.g.
+// FEE401EB-CE80-4C8D-8711-F97A03EFEE45). The non-GUID namespace-id is the
+// one we outbound as MSH-6.
+const AU_RECEIVING_FACILITY_URL = 'http://hl7.org.au/fhir/StructureDefinition/au-receivingfacility'
+function _extensionValue(ext, url) {
+  return ext?.extension?.find?.(e => e.url === url)?.valueString || null
+}
+function extractReceivingFacility(endpoint) {
+  const exts = Array.isArray(endpoint?.extension) ? endpoint.extension : []
+  const candidates = exts
+    .filter(e => e.url === AU_RECEIVING_FACILITY_URL)
+    .map(e => ({
+      namespace_id:       _extensionValue(e, 'namespace-id'),
+      universal_id:       _extensionValue(e, 'universal-id'),
+      universal_id_type:  _extensionValue(e, 'universal-id-type'),
+    }))
+  // Drop the default base GUID one — identified by universal-id-type=GUID.
+  // The non-GUID entry is the real NZ MSH-6 address.
+  const usable = candidates.filter(c => c.universal_id_type !== 'GUID')
+  return usable[0] || null
+}
+
+function normaliseCandidate(hs, endpoint, locationIndex, orgIndex) {
+  const org = (() => {
+    if (!hs.providedBy) return null
+    const inlineDisplay = hs.providedBy.display
+    const id = hs.providedBy.reference?.replace(/^Organization\//, '')
+    const resolved = id ? orgIndex.get(id) : null
+    return resolved?.name || inlineDisplay || hs.providedBy.reference || null
+  })()
+  const locationRefs = Array.isArray(hs.location) ? hs.location : []
+  const firstLoc = locationRefs
+    .map(ref => locationIndex.get(ref?.reference?.replace(/^Location\//, '') || ''))
+    .find(Boolean) || null
+  const locCity    = firstLoc?.address?.city || null
+  const locSuburb  = firstLoc?.address?.district || null
+  const locAddress = (firstLoc?.address?.line || []).filter(Boolean).join(', ') || null
+
+  const recv = extractReceivingFacility(endpoint)
   return {
-    hpi_fac:              hs.identifier?.find(i => /hpi-facility/i.test(i.system || ''))?.value || null,
-    practice_name:        hs.name || null,
-    providing_org:        org,
-    endpoint_address:     endpoint.address || null,
-    endpoint_name:        endpoint.name || null,
-    endpoint_pms_vendor:  endpoint.extension?.find?.(e => /pms[-_]?vendor/i.test(e.url || ''))?.valueString || null,
-    endpoint_identifier:  endpoint.identifier?.[0]?.value || null,
-    endpoint_connection:  endpoint.connectionType?.code || endpoint.connectionType?.coding?.[0]?.code || null,
+    hpi_fac:             hs.identifier?.find(i => /hpi-facility/i.test(i.system || ''))?.value || null,
+    practice_name:       hs.name || null,
+    providing_org:       org,
+    location_address:    locAddress,
+    location_suburb:     locSuburb,
+    location_city:       locCity,
+    endpoint_address:    endpoint.address || null,
+    endpoint_name:       endpoint.name || null,
+    endpoint_connection: endpoint.connectionType?.code || endpoint.connectionType?.coding?.[0]?.code || null,
+    msh6_namespace_id:   recv?.namespace_id || null,
+    msh6_universal_id:   recv?.universal_id || null,
+    msh6_id_type:        recv?.universal_id_type || null,
   }
 }
 
@@ -151,13 +196,17 @@ async function lookupRecipient({ name, hpiFac, city, correlationId }) {
   const resources = entries.map(e => e.resource).filter(Boolean)
   const services  = resources.filter(r => r.resourceType === 'HealthcareService')
   const endpoints = resources.filter(r => r.resourceType === 'Endpoint')
+  const locations = resources.filter(r => r.resourceType === 'Location')
+  const orgs      = resources.filter(r => r.resourceType === 'Organization')
   const endpointIndex = new Map(endpoints.map(e => [e.id, e]))
+  const locationIndex = new Map(locations.map(l => [l.id, l]))
+  const orgIndex      = new Map(orgs.map(o => [o.id, o]))
 
   const candidates = []
   for (const hs of services) {
     const ep = resolveMoGatewayEndpoint(hs, endpointIndex)
     if (!ep) continue
-    candidates.push(normaliseCandidate(hs, ep))
+    candidates.push(normaliseCandidate(hs, ep, locationIndex, orgIndex))
     if (candidates.length >= MAX_CANDIDATES) break
   }
 

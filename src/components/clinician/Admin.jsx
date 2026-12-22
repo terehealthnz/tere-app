@@ -1948,10 +1948,11 @@ function MoDirectoryResultCard({ result }) {
             <div style={{ fontSize:'.8125rem', color:'#6B7280', marginBottom:8 }}>{c.providing_org}</div>
           )}
           <div style={row}><div style={rowLabel}>HPI-FAC</div><div style={mono}>{c.hpi_fac || '—'}</div></div>
-          <div style={row}><div style={rowLabel}>MO Address</div><div style={mono}>{c.endpoint_address || '—'}</div></div>
+          <div style={row}><div style={rowLabel}>MSH-6 namespace</div><div style={mono}>{c.msh6_namespace_id || '—'}</div></div>
+          <div style={row}><div style={rowLabel}>MSH-6 universal-id</div><div style={mono}>{c.msh6_universal_id || '—'}{c.msh6_id_type ? ` (${c.msh6_id_type})` : ''}</div></div>
+          <div style={row}><div style={rowLabel}>Endpoint URL</div><div style={mono}>{c.endpoint_address || '—'}</div></div>
           <div style={row}><div style={rowLabel}>Endpoint name</div><div>{c.endpoint_name || '—'}</div></div>
-          <div style={row}><div style={rowLabel}>Endpoint identifier</div><div style={mono}>{c.endpoint_identifier || '—'}</div></div>
-          <div style={row}><div style={rowLabel}>PMS vendor</div><div>{c.endpoint_pms_vendor || '—'}</div></div>
+          <div style={row}><div style={rowLabel}>Location</div><div>{[c.location_address, c.location_suburb, c.location_city].filter(Boolean).join(', ') || '—'}</div></div>
           <div style={{ ...row, borderBottom:'none' }}><div style={rowLabel}>Connection type</div><div style={mono}>{c.endpoint_connection || '—'}</div></div>
         </div>
       ))}
