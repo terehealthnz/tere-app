@@ -32,24 +32,62 @@ const VIA_MO_GATEWAY = 'via_mo_gateway'
 const LOOKUP_TIMEOUT_MS = 5000
 const MAX_CANDIDATES = 25
 
-let cachedDispatcher = null
-async function getDispatcher() {
-  if (cachedDispatcher) return cachedDispatcher
+// Cached cert + key loaded once at cold start. We use node:https directly
+// (not undici via globalThis.fetch) because Vercel's bundled undici and the
+// npm `undici` Agent classes don't share a Dispatcher interface — passing
+// an Agent constructed from one to a fetch from the other throws
+// "agent.dispatch is not a function". Native https avoids the mismatch.
+let cachedTlsOpts = null
+function getTlsOpts() {
+  if (cachedTlsOpts) return cachedTlsOpts
   const certB64 = process.env.MO_FHIR_DIR_CLIENT_CERT_B64
   const keyB64  = process.env.MO_FHIR_DIR_CLIENT_KEY_B64
   if (!certB64 || !keyB64) {
     throw new Error('MO_FHIR_DIR_CLIENT_CERT_B64 / MO_FHIR_DIR_CLIENT_KEY_B64 not configured')
   }
-  const cert = Buffer.from(certB64, 'base64').toString('utf8')
-  const key  = Buffer.from(keyB64,  'base64').toString('utf8')
-  const { Agent } = await import('undici')
-  cachedDispatcher = new Agent({
-    connect: { cert, key, rejectUnauthorized: true },
-    connectTimeout: LOOKUP_TIMEOUT_MS,
-    headersTimeout: LOOKUP_TIMEOUT_MS,
-    bodyTimeout:    LOOKUP_TIMEOUT_MS,
+  cachedTlsOpts = {
+    cert: Buffer.from(certB64, 'base64').toString('utf8'),
+    key:  Buffer.from(keyB64,  'base64').toString('utf8'),
+  }
+  return cachedTlsOpts
+}
+
+// Native https.request wrapper that returns { status, body, headers }. Uses
+// mTLS via the cached cert/key. Separate from the usual fetch path so we
+// can control TLS options without fighting globalThis.fetch internals.
+async function httpsGet({ url, headers, timeoutMs, correlationId }) {
+  const { request } = await import('node:https')
+  const { URL }     = await import('node:url')
+  const tls         = getTlsOpts()
+  const u = new URL(url)
+  return await new Promise((resolve, reject) => {
+    const req = request({
+      method:   'GET',
+      protocol: u.protocol,
+      hostname: u.hostname,
+      port:     u.port || 443,
+      path:     u.pathname + u.search,
+      headers:  { ...headers, 'X-Correlation-Id': correlationId },
+      cert:     tls.cert,
+      key:      tls.key,
+      rejectUnauthorized: true,
+      timeout:  timeoutMs,
+    }, (res) => {
+      const chunks = []
+      res.on('data', c => chunks.push(c))
+      res.on('end', () => {
+        resolve({
+          status:  res.statusCode,
+          headers: res.headers,
+          body:    Buffer.concat(chunks).toString('utf8'),
+        })
+      })
+      res.on('error', reject)
+    })
+    req.on('timeout', () => { req.destroy(new Error(`MO directory request timed out after ${timeoutMs}ms`)) })
+    req.on('error', reject)
+    req.end()
   })
-  return cachedDispatcher
 }
 
 // Build the HealthcareService search URL per Tony Cruice's NZ instructions
@@ -153,36 +191,26 @@ function normaliseCandidate(hs, endpoint, locationIndex, orgIndex) {
 
 async function lookupRecipient({ name, hpiFac, city, correlationId }) {
   const url = buildSearchUrl({ name, hpiFac, city })
-  const dispatcher = getDispatcher()
+  const { status, body: text } = await httpsGet({
+    url,
+    headers: {
+      Accept:       'application/fhir+json',
+      'User-Agent': 'TereHealth/1.0 (server; MO FHIR directory client)',
+    },
+    timeoutMs:     LOOKUP_TIMEOUT_MS,
+    correlationId,
+  })
 
-  const ac = new AbortController()
-  const t = setTimeout(() => ac.abort(), LOOKUP_TIMEOUT_MS)
-  let res, text
-  try {
-    res = await fetch(url, {
-      method:  'GET',
-      headers: {
-        Accept:             'application/fhir+json',
-        'User-Agent':       'TereHealth/1.0 (server; MO FHIR directory client)',
-        'X-Correlation-Id': correlationId,
-      },
-      dispatcher,
-      signal: ac.signal,
-    })
-    text = await res.text()
-  } finally {
-    clearTimeout(t)
-  }
-
-  if (!res.ok) {
+  if (status < 200 || status >= 300) {
     return {
-      ok:    false,
-      status: res.status,
-      error:  `MO directory HTTP ${res.status}`,
+      ok:     false,
+      status,
+      error:  `MO directory HTTP ${status}`,
       body:   text.slice(0, 1000),
       url,
     }
   }
+  const res = { status, ok: true }
 
   let bundle = null
   try { bundle = JSON.parse(text) } catch {
