@@ -14,10 +14,12 @@ import {
   useTracks,
   useLocalParticipant,
   useRemoteParticipants,
+  useRoomContext,
   RoomAudioRenderer,
   VideoTrack,
 } from '@livekit/components-react'
 import { Track } from 'livekit-client'
+import { apiFetch } from '../../lib/api'
 
 const STORAGE_KEY = 'tere_call_widget_pos'
 const WIDGET_W = 320
@@ -67,6 +69,9 @@ export default function FloatingCallWidget({
   // provided, widget grabs the current remote video frame as JPEG blob
   // and invokes onCapture(blob) — parent handles the upload.
   onCapture,
+  // Optional: consultation id so iOS mic diagnostic audit events can be
+  // tied back to a specific consult. Widget still works without it.
+  consultationId,
 }) {
   // Backwards-compatible default so a caller that forgets to pass
   // primaryAction still gets an End Call button that no-ops safely.
@@ -146,6 +151,155 @@ export default function FloatingCallWidget({
       window.removeEventListener('pageshow', onShow)
     }
   }, [localParticipant, isMicrophoneEnabled])
+
+  // ── iOS cold-start mic cycle + mic-health safety-net + diagnostic logging ─
+  //
+  // Patrick 2026-12-21 patient consult: on iPhone Safari he could hear the
+  // patient but the patient couldn't hear him. Classic iOS WebRTC pattern —
+  // getUserMedia returns a MediaStreamTrack that LiveKit publishes, but the
+  // OS-level audio session was never actually unlocked, so isMicrophoneEnabled
+  // reads true yet nothing streams. The existing visibility-return cycle
+  // (above) catches this post-interruption; it doesn't catch cold start.
+  //
+  // Three stacked mitigations here:
+  //   1. One-shot mic cycle on iOS once the room is Connected AND the first
+  //      remote participant has joined (so we only cycle when it matters).
+  //   2. Mic-health watchdog that samples the local audio MediaStreamTrack
+  //      `.muted` flag at T+8s and surfaces a "mic not publishing — tap to
+  //      retry" banner if it looks dead, regardless of what LiveKit's
+  //      isMicrophoneEnabled state says.
+  //   3. Diagnostic audit event on iOS when the room first connects, so the
+  //      next real-world failure is debuggable.
+  const room = useRoomContext()
+  const [micHealthWarning, setMicHealthWarning] = useState(false)
+  const coldStartCycledRef = useRef(false)
+  const diagLoggedRef = useRef(false)
+
+  // Shared iOS detection — matches the existing useEffect above.
+  const isIos = useMemo(() => {
+    if (typeof navigator === 'undefined') return false
+    return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  }, [])
+
+  // Retry handler surfaced in the safety-net banner. Also exported via the
+  // widget's mic button so the provider can manually re-acquire if they
+  // suspect audio isn't going through even without the banner.
+  async function retryMicPublish() {
+    if (!localParticipant) return
+    try {
+      await localParticipant.setMicrophoneEnabled(false)
+      await new Promise(r => setTimeout(r, 120))
+      await localParticipant.setMicrophoneEnabled(true)
+      setMicHealthWarning(false)
+      console.log('[call-widget] manual mic re-acquire complete')
+    } catch (e) {
+      console.error('[call-widget] manual mic re-acquire failed:', e?.message || e)
+    }
+  }
+
+  // (1) Cold-start mic cycle — runs once per call, iOS only, triggered by the
+  // first remote participant joining (so we don't cycle before the call is
+  // actually meaningful).
+  useEffect(() => {
+    if (!isIos) return
+    if (!localParticipant) return
+    if (!hasRemote) return
+    if (!isMicrophoneEnabled) return   // provider deliberately muted
+    if (coldStartCycledRef.current) return
+    coldStartCycledRef.current = true
+    ;(async () => {
+      // Give LiveKit's publish handshake time to settle before we cycle; a
+      // too-early cycle can race the initial track publication and leave
+      // isMicrophoneEnabled flapping.
+      await new Promise(r => setTimeout(r, 400))
+      try {
+        await localParticipant.setMicrophoneEnabled(false)
+        await new Promise(r => setTimeout(r, 120))
+        await localParticipant.setMicrophoneEnabled(true)
+        console.log('[call-widget] iOS cold-start mic cycled')
+      } catch (e) {
+        console.error('[call-widget] iOS cold-start mic cycle failed:', e?.message || e)
+      }
+    })()
+  }, [isIos, localParticipant, hasRemote, isMicrophoneEnabled])
+
+  // (2) Mic-health watchdog — 8s after the first remote joined, check whether
+  // the local audio track exists and is unmuted at source. If not, surface
+  // the safety-net banner.
+  useEffect(() => {
+    if (!localParticipant) return
+    if (!hasRemote) return
+    const timer = setTimeout(() => {
+      try {
+        const pubs = Array.from(localParticipant.audioTrackPublications?.values?.() || [])
+        const micPub = pubs.find(p => p.source === Track.Source.Microphone)
+        const mst = micPub?.track?.mediaStreamTrack
+        // Three possible sick states:
+        //   a) No publication at all despite mic being "enabled" in UI
+        //   b) Publication exists but no underlying MediaStreamTrack
+        //   c) MediaStreamTrack present but .muted = true (OS silenced source)
+        const looksDead = !micPub || !mst || mst.muted === true
+        if (isMicrophoneEnabled && looksDead) {
+          setMicHealthWarning(true)
+        }
+      } catch { /* non-fatal — never crash the call */ }
+    }, 8000)
+    return () => clearTimeout(timer)
+  }, [localParticipant, hasRemote, isMicrophoneEnabled])
+
+  // Clear the warning once the provider toggles mic (signals they've seen it
+  // and either retried or deliberately muted).
+  useEffect(() => {
+    setMicHealthWarning(false)
+  }, [isMicrophoneEnabled])
+
+  // (3) Diagnostic audit event. Fires once per call when the room is Connected,
+  // iOS-only. Captures UA, publication state, remote participant count so a
+  // future failure comes with ground-truth logs rather than hand-reported
+  // symptoms.
+  useEffect(() => {
+    if (!isIos) return
+    if (!room) return
+    if (!localParticipant) return
+    if (!hasRemote) return
+    if (diagLoggedRef.current) return
+    diagLoggedRef.current = true
+    // Delay 2s so publish state has settled before we snapshot.
+    const timer = setTimeout(() => {
+      try {
+        const audioPubs = Array.from(localParticipant.audioTrackPublications?.values?.() || [])
+        const videoPubs = Array.from(localParticipant.videoTrackPublications?.values?.() || [])
+        const micPub = audioPubs.find(p => p.source === Track.Source.Microphone)
+        const camPub = videoPubs.find(p => p.source === Track.Source.Camera)
+        const metadata = {
+          ua:                          navigator.userAgent,
+          platform:                    navigator.platform,
+          max_touch_points:            navigator.maxTouchPoints,
+          is_audio_only:               !!isAudioOnly,
+          room_state:                  room.state,
+          room_name:                   room.name,
+          remote_participants:         remoteParticipants.length,
+          mic_enabled_lk:              !!isMicrophoneEnabled,
+          cam_enabled_lk:              !!isCameraEnabled,
+          mic_pub_present:             !!micPub,
+          mic_track_muted_at_source:   micPub?.track?.mediaStreamTrack?.muted ?? null,
+          mic_track_ready_state:       micPub?.track?.mediaStreamTrack?.readyState ?? null,
+          cam_pub_present:             !!camPub,
+          cam_track_muted_at_source:   camPub?.track?.mediaStreamTrack?.muted ?? null,
+        }
+        apiFetch('/api/audit', {
+          method: 'POST',
+          body: JSON.stringify({
+            event_type:      'call.ios_diagnostic',
+            consultation_id: consultationId || null,
+            metadata,
+          }),
+        }).catch(() => { /* non-fatal */ })
+      } catch { /* non-fatal */ }
+    }, 2000)
+    return () => clearTimeout(timer)
+  }, [isIos, room, localParticipant, hasRemote, isAudioOnly, consultationId, remoteParticipants.length, isMicrophoneEnabled, isCameraEnabled])
 
   // Save position when drag ends
   useEffect(() => {
@@ -274,6 +428,7 @@ export default function FloatingCallWidget({
 
           {/* Video body */}
           <div style={{ flex: 1, position: 'relative', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            {micHealthWarning && <MicHealthBanner onRetry={retryMicPublish} onDismiss={() => setMicHealthWarning(false)} />}
             {remoteCameraTrack ? (
               <VideoTrack
                 trackRef={remoteCameraTrack}
@@ -525,6 +680,7 @@ export default function FloatingCallWidget({
 
         {/* Video body */}
         <div style={{ flex: 1, position: 'relative', background: '#000', overflow: 'hidden' }}>
+          {micHealthWarning && <MicHealthBanner onRetry={retryMicPublish} onDismiss={() => setMicHealthWarning(false)} compact />}
           {remoteCameraTrack ? (
             <VideoTrack
               trackRef={remoteCameraTrack}
@@ -649,5 +805,39 @@ export default function FloatingCallWidget({
         </div>
       </div>
     </>
+  )
+}
+
+// Soft overlay shown when the mic-health watchdog (see main widget) flags
+// the local audio publication as dead. Clinician gets a one-tap Retry
+// instead of assuming the call is working and finishing a consult the
+// patient never heard.
+function MicHealthBanner({ onRetry, onDismiss, compact }) {
+  const base = {
+    position: 'absolute', zIndex: 10, left: 0, right: 0, top: 0,
+    background: 'rgba(220, 38, 38, 0.95)', color: 'white',
+    padding: compact ? '8px 10px' : '10px 14px',
+    display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10,
+    fontFamily: 'Plus Jakarta Sans, sans-serif',
+    fontSize: compact ? '.75rem' : '.8125rem', fontWeight: 600,
+    boxShadow: '0 4px 12px rgba(0,0,0,.3)',
+  }
+  const btn = {
+    background: 'white', color: '#991B1B', border: 'none',
+    padding: '4px 10px', borderRadius: 6, cursor: 'pointer',
+    fontFamily: 'inherit', fontSize: compact ? '.6875rem' : '.75rem', fontWeight: 700,
+  }
+  const dismissBtn = {
+    background: 'transparent', color: 'rgba(255,255,255,.75)', border: 'none',
+    padding: '0 4px', cursor: 'pointer', fontSize: '1rem', lineHeight: 1,
+  }
+  return (
+    <div style={base}>
+      <div style={{ flex: 1 }}>
+        {compact ? 'Mic may not be publishing — tap Retry' : 'Your mic may not be reaching the patient. Tap Retry to re-acquire.'}
+      </div>
+      <button type="button" onClick={onRetry} style={btn}>Retry</button>
+      <button type="button" onClick={onDismiss} style={dismissBtn} title="Dismiss">✕</button>
+    </div>
   )
 }

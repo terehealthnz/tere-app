@@ -1305,6 +1305,7 @@ export default function ProviderConsult({ popupMode = false, onEnd, onCapture, c
                   currentSubtitleLang={activeLang}
                   onChangeSubtitleLang={(code) => setSubtitleLangOverride(code)}
                   onCapture={typeof onCapture === 'function' ? onCapture : undefined}
+                  consultationId={id}
                 />
                 <PatientPresenceStamp consultationId={id} onPatientHere={markPatientHere} />
                 {/* PhoneRingback removed 2026-11-02: iOS Safari deferred the
