@@ -646,6 +646,20 @@ export default function ProviderConsult({ popupMode = false, onEnd, onCapture, c
 
   }, [inCall, chimeMode, lkToken, lkUrl])
 
+  // popupMode race fix (2026-12-26 lost-patient incident): when ClinicianPatient
+  // mounts us in popupMode the call is already in flight — ClinicianPatient
+  // awaited /api/initiate-call before calling setActiveCall. The 4s status-poll
+  // delay between mount and inCall=true is long enough for the patient to join
+  // the LiveKit room before the provider does. Patient's local-participant UI
+  // flashes "connected" while the provider is still fetching a token and sits
+  // on "Waiting for patient…". Flip inCall + fetch the token immediately on
+  // popupMode mount so provider joins the room first.
+  useEffect(() => {
+    if (!popupMode || chimeMode) return
+    if (!inCall) setInCall(true)
+    if (!lkToken || !lkUrl) fetchToken()
+  }, [popupMode, chimeMode, inCall, lkToken, lkUrl])
+
   async function initiatePhoneCall() {
     setPhoneCallState('dialling')
     try {
