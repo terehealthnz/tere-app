@@ -545,6 +545,28 @@ export default function ClinicianPatient() {
   // throws; we fall through to 'unsupported' so the hint can suggest adding
   // the site to the Home Screen (PWA mode has more lenient suspend rules).
   const [wakeState, setWakeState] = useState('idle')
+
+  // Mobile breakpoint — matches the 767px cutoff used by StoryboardRail. The
+  // rail renders as a 280px flex-sibling on desktop and a full-width sticky
+  // top strip on mobile; the flex wrapper below has to flip to column so the
+  // rail stacks above the chart body instead of crushing it horizontally on
+  // iOS portrait (375px viewport). Reason: 2026-12-26 lost patient.
+  const [isMobileLayout, setIsMobileLayout] = useState(() => {
+    if (typeof window === 'undefined') return false
+    return window.matchMedia('(max-width: 767px)').matches
+  })
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    const mq = window.matchMedia('(max-width: 767px)')
+    const handler = (e) => setIsMobileLayout(e.matches)
+    if (mq.addEventListener) mq.addEventListener('change', handler)
+    else mq.addListener(handler)
+    return () => {
+      if (mq.removeEventListener) mq.removeEventListener('change', handler)
+      else mq.removeListener(handler)
+    }
+  }, [])
+
   useEffect(() => {
     let wakeLock = null
     let cancelled = false
@@ -1403,11 +1425,12 @@ export default function ClinicianPatient() {
 
       <div style={{
         display: 'flex',
+        flexDirection: isMobileLayout ? 'column' : 'row',
         gap: '1rem',
         padding: '1.25rem 1rem calc(11rem + env(safe-area-inset-bottom))',
         maxWidth: 1200,
         margin: '0 auto',
-        alignItems: 'flex-start',
+        alignItems: isMobileLayout ? 'stretch' : 'flex-start',
       }}>
         <StoryboardRail
           patient={{
