@@ -42,14 +42,25 @@ export default async function handler(req, res) {
   // filter the sweep pages providers for consults that are already done.
   // (Patrick got exactly that false-positive 2026-11-02 20:43 NZT from
   // Alexandra Rankin's completed row.)
+  //
+  // 2026-12-26 broadening (Vicki-Lee incident): the in_waiting_room=true
+  // filter was too narrow. A patient who paid + completed vitals but closed
+  // the tab before clicking "Start consult" on the WaitingRoom page lands
+  // in status='waiting' with in_waiting_room=false, and sits silently in
+  // the provider queue with no SMS ever firing. Broaden to catch any
+  // paid+waiting consult the primary path missed, scoped to the last 2h
+  // on created_at so we don't page providers for historically-stuck rows.
+  // The per-provider 10-min cooldown in notifyOnCallProviders still prevents
+  // notification spam.
+  const createdCutoffIso = new Date(Date.now() - 2 * 3600 * 1000).toISOString()
   const { data: stuck, error } = await supabase
     .from('consultations')
-    .select('id, in_waiting_room_at')
-    .eq('in_waiting_room', true)
+    .select('id, in_waiting_room_at, created_at, in_waiting_room')
     .eq('status', 'waiting')
+    .eq('payment_status', 'captured')
     .is('on_call_sms_sent_at', null)
     .eq('is_practice', false)
-    .gt('in_waiting_room_at', cutoffIso)
+    .or(`and(in_waiting_room.eq.true,in_waiting_room_at.gt.${cutoffIso}),and(in_waiting_room.eq.false,created_at.gt.${createdCutoffIso})`)
     .limit(50)
 
   if (error) {
