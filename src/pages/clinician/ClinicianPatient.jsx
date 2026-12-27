@@ -1479,7 +1479,13 @@ export default function ClinicianPatient() {
         margin: '0 auto',
         alignItems: isMobileLayout ? 'stretch' : 'flex-start',
       }}>
-        <StoryboardRail
+        {/* StoryboardRail is a desktop-only convenience surface. On iOS portrait
+            it consumed too much viewport and made the floating action bar
+            scroll with content instead of sitting at the bottom. Patient
+            context (allergies, meds, conditions, GP) still renders in the
+            chart body below for mobile. 2026-12-26 Patrick feedback.
+         */}
+        {!isMobileLayout && <StoryboardRail
           patient={{
             id: consult?.patient_id,
             first_name: consult?.patient_first_name,
@@ -1527,7 +1533,7 @@ export default function ClinicianPatient() {
           latestConsultationAt={history[0]?.created_at}
           collapsed={storyboardCollapsed}
           onToggleCollapsed={() => setStoryboardCollapsed(v => !v)}
-        />
+        />}
       <div style={{ flex: 1, minWidth: 0, maxWidth: 640, margin: '0 auto' }}>
 
         {/* Repeat Rx context banner — explains the flow and gives the
