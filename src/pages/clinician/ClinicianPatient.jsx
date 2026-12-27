@@ -607,7 +607,29 @@ export default function ClinicianPatient() {
   // Epic-pattern chart surface (2026-12-13): Storyboard rail sticks on the left,
   // Flowsheet renders between Vitals trend and Biometrics, Snapshot opens as a
   // modal from the chart header.
-  const [storyboardCollapsed, setStoryboardCollapsed] = useState(false)
+  // Rail defaults collapsed on mobile portrait so the main chart body gets
+  // viewport priority (~60vh rail + ~175px action bar leaves almost no room
+  // for chief complaint / vitals / notes otherwise). Provider taps the
+  // "☰ Context" strip to expand. Desktop stays expanded by default.
+  // Reason: 2026-12-26 iOS scroll complaint — rail eating screen made chart
+  // unreadable even with the Dec-26 flexDirection fix.
+  const [storyboardCollapsed, setStoryboardCollapsed] = useState(() => {
+    if (typeof window === 'undefined') return false
+    return window.matchMedia('(max-width: 767px)').matches
+  })
+  // Auto-collapse on rotate-to-portrait, auto-expand on rotate-to-landscape /
+  // viewport resize past the breakpoint. Mirrors the isMobileLayout listener.
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    const mq = window.matchMedia('(max-width: 767px)')
+    const handler = (e) => setStoryboardCollapsed(e.matches)
+    if (mq.addEventListener) mq.addEventListener('change', handler)
+    else mq.addListener(handler)
+    return () => {
+      if (mq.removeEventListener) mq.removeEventListener('change', handler)
+      else mq.removeListener(handler)
+    }
+  }, [])
   const [snapshotOpen, setSnapshotOpen] = useState(false)
   // HNZ NHI refresh snapshot for this consult. Shape: { deceased, deceasedDateTime,
   // mismatch: { fields: [...], hnz: {...} } | null, hnz: {...}, fetched_at, cached }.
