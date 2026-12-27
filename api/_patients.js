@@ -253,6 +253,74 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'first_name, last_name, date_of_birth required' })
       }
 
+      // Phone-based dedup (2026-12-26 Vicki-Lee incident). If the patient
+      // bails mid-triage and comes back later (different browser, fresh tab,
+      // forgot the resume link) and types their name slightly differently
+      // (nickname, hyphen, Māori diacritics, DOB typo), the name+DOB lookup
+      // above misses — so they land here and would create a new patient row,
+      // which in turn lets them bypass the DB-level one-open-consult
+      // constraint (constraint only matches on patient_id). Phone number is
+      // a far more reliable self-identifier than name+DOB, so if the same
+      // mobile already has a patient row, treat it as a duplicate.
+      //
+      // Matches on normalised (+64…) OR raw stored form, since older rows
+      // may not have been normalised. Only runs when NHI didn't already
+      // give us a match — NHI is still the stronger signal when present.
+      if (patch.phone && !patch.nhi) {
+        try {
+          // Inline phone normaliser — equivalent to _sms.js normaliseNZNumber
+          // but kept local to avoid cross-module export churn. NZ mobile forms:
+          //   "021 xxx xxxx"       → +64…   (strip leading 0, prepend +64)
+          //   "+6421…"              → as-is (dedupe + prefix if missing)
+          //   "+1541…"              → as-is (US number, trusted)
+          const rawPhone = String(patch.phone).trim()
+          let digits = rawPhone.replace(/\D/g, '')
+          let normalised = null
+          if (digits.length >= 7) {
+            if (rawPhone.startsWith('+')) normalised = '+' + digits
+            else if (digits.startsWith('0')) normalised = '+64' + digits.slice(1)
+            else if (digits.startsWith('64')) normalised = '+' + digits
+            else normalised = '+' + digits
+          }
+          const candidates = [rawPhone, normalised].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i)
+          if (candidates.length) {
+            const { data: byPhone } = await supabase
+              .from('patients')
+              .select('id, first_name, last_name, dob, phone, nhi')
+              .in('phone', candidates)
+              .eq('is_practice', patch.is_practice ?? false)
+              .limit(1)
+              .maybeSingle()
+            if (byPhone) {
+              // Silent reuse: return the existing patient as if it were just
+              // created. The downstream consult create links to byPhone.id,
+              // which lets the Postgres one-open-consult-per-patient partial
+              // unique index do its job (blocks the second open consult). No
+              // frontend changes required — callers that don't inspect the
+              // new matched_by flag just see a normal patient object and
+              // carry on. Frontend can use matched_by to surface "welcome
+              // back" UX later.
+              //
+              // Fetch full projection so the shape matches an insert().
+              const { data: existingFull } = await supabase
+                .from('patients')
+                .select('*')
+                .eq('id', byPhone.id)
+                .maybeSingle()
+              return res.status(200).json({
+                patient: existingFull || byPhone,
+                matched_by: 'phone',
+                reused: true,
+              })
+            }
+          }
+        } catch (e) {
+          // Non-fatal — if dedup helper import fails, fall through to insert
+          // rather than block a legitimate new patient on infrastructure.
+          console.warn('[patients] phone dedup check failed (non-fatal):', e?.message || e)
+        }
+      }
+
       // NHI validation + de-duplication (tasks #385, #387). If an NHI is
       // supplied, it must pass Mod-11 and must not already exist. We return
       // 409 with the existing patient_id so the client can decide (open the
