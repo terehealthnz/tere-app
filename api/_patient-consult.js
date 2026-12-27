@@ -352,6 +352,33 @@ export default async function handler(req, res) {
     } catch (e) {
       console.error('[patient-consult] notify-on-call failed:', e?.message || e)
     }
+
+    // Patient-facing resume SMS (2026-12-27 Vicki-Lee follow-up).
+    // Send the patient a link to their waiting room so if they close the
+    // tab they can tap back in from their SMS inbox rather than re-triaging
+    // from scratch (which creates a duplicate consult + fragments the
+    // clinical record — see commits 19ffa9c, ac68f7c for the paired fixes).
+    //
+    // Fires once per waiting-room entry. Multiple PATCHes to in_waiting_room
+    // from frontend re-mounts would send multiple SMS; the frontend
+    // currently only PATCHes on first WaitingRoom mount per session so this
+    // is acceptable. Cost: ~$0.11 per NZ SMS.
+    //
+    // Fire-and-forget: SMS failure must not block the PATCH response.
+    // Skips practice mode via sendSms internal / audit allowlist, and skips
+    // when no phone is on record (nothing to send to).
+    if (data?.patient_phone && !data?.is_practice) {
+      try {
+        const { sendSms } = await import('./_sms.js')
+        const firstName = data.patient_first_name || 'there'
+        const appUrl = process.env.VITE_APP_URL || 'https://terehealth.co.nz'
+        const resumeUrl = `${appUrl}/call?consultation=${id}`
+        const body = `[Tere Health] Kia ora ${firstName}, you're in the queue to see a doctor. If this tab closes, tap here to come back: ${resumeUrl}`
+        await sendSms({ to: data.patient_phone, body })
+      } catch (e) {
+        console.error('[patient-consult] patient resume SMS failed (non-fatal):', e?.message || e)
+      }
+    }
   }
 
   // If the patient changed pharmacy on this consult, propagate to their
