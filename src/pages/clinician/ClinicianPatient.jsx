@@ -739,9 +739,29 @@ export default function ClinicianPatient() {
     if (!sessionStorage.getItem('clinicianAuth')) navigate('/clinician')
   }, [navigate])
 
+  // Track notes_finalised in a ref so the unmount cleanup (which captures
+  // consult at mount time) can read the live value when it fires. Without
+  // this, a cleanup firing after notes-sign reads stale consult.notes_finalised
+  // = false and the guard below fails.
+  const notesFinalisedRef = useRef(false)
+  useEffect(() => {
+    notesFinalisedRef.current = !!consult?.notes_finalised
+  }, [consult?.notes_finalised])
+
   // Pre-load supabase client so we can use it synchronously in cleanup
   async function unlock() {
     if (!lockedRef.current) return
+    // 2026-12-26 Frances Bowie incident: the unlock PATCH was overwriting
+    // status='complete' back to 'waiting' ~26s after a clean notes-sign,
+    // leaving finalised + charged consults stuck in the queue. Skip when
+    // the notes have already been finalised — the consult is no longer
+    // ours to unlock, and the status column is the completion flag queue
+    // filters on. provider_display_name/_id reset still fires because
+    // there's nothing to protect there.
+    if (notesFinalisedRef.current) {
+      lockedRef.current = false
+      return
+    }
     lockedRef.current = false
     try {
       await updateConsultation(id, {
@@ -754,6 +774,11 @@ export default function ClinicianPatient() {
   useEffect(() => {
     return () => {
       if (!lockedRef.current) return
+      // Same guard as unlock() — don't clobber a just-finalised consult.
+      if (notesFinalisedRef.current) {
+        lockedRef.current = false
+        return
+      }
       lockedRef.current = false
       console.log('[complete-debug] UNLOCK CLEANUP firing — resetting consult to waiting', { id, stack: new Error().stack })
       updateConsultation(id, {
