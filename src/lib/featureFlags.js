@@ -17,7 +17,13 @@ import { useEffect, useState } from 'react'
 import { supabase } from './supabase'
 
 const TTL_MS = 60 * 1000
-const STORAGE_KEY = 'tere_feature_flags'
+// Bumped 2026-12-28 to bust the stale cache on every provider's browser
+// after `scribe_agent_enabled` was flipped off but client-side scribe
+// autostart stayed suppressed because the old value persisted in
+// localStorage. Renaming the key makes the old snapshot invisible so the
+// next page load refetches from Supabase. Do this again (v3, v4, ...)
+// whenever a flag flip needs to propagate immediately to all tabs.
+const STORAGE_KEY = 'tere_feature_flags_v2'
 
 let cache = null
 let lastFetch = 0
