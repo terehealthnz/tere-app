@@ -171,6 +171,12 @@ export default function WaitingRoom() {
   // an accidental tap; the patient then re-triaged twice before completing
   // payment again, leaving two orphan $65 auths on her card.
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false)
+  // Ring state — fires when provider starts the call. Shows a full-screen
+  // "Join call" card + chime + title flash so a backgrounded tab still gets
+  // the patient's attention. Replaces the silent auto-navigate that was
+  // missing patients whose tab Safari had suspended. Auto-navigates after
+  // 45s as a backup so a patient who can't tap doesn't miss the call entirely.
+  const [ringing, setRinging] = useState(false)
   const [pharmacyName, setPharmacyName] = useState(null)
   const [pharmacyId, setPharmacyId] = useState(null)
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -569,7 +575,11 @@ export default function WaitingRoom() {
     function handleStatusChange(status, providerDisplayName, created) {
       if (providerDisplayName) setProviderName(providerDisplayName)
       if (checkStuck(status, created)) return
-      if (['in_progress', 'ready'].includes(status)) { navigate('/call'); return }
+      // Provider started the call — trigger the ring state. The ring effect
+      // (chime + title flash + overlay) handles the attention-getting; the
+      // explicit "Join call" tap is what navigates. 45s backup inside the
+      // ring effect auto-navigates in case the patient can't tap.
+      if (['in_progress', 'ready'].includes(status)) { setRinging(true); return }
     }
 
     // Pull-based FPRN fallback (see api/_check-payment-status.js).
@@ -625,6 +635,69 @@ export default function WaitingRoom() {
     }
   }, [consultationId, navigate])
 
+  // Ring effect — chime loop + title flash + backup auto-navigate. Runs for
+  // as long as `ringing` is true. The overlay below owns the dismiss (tap
+  // Join call) which both sets ringing=false and navigates to /call.
+  useEffect(() => {
+    if (!ringing) return
+
+    // ── Chime ────────────────────────────────────────────────────────────────
+    // Two-tone synth via WebAudio so we don't need to ship an audio asset or
+    // handle preload. iOS requires a user gesture for audio to play and the
+    // patient hasn't tapped recently if the tab was backgrounded — the first
+    // chime may be silent until they interact, which is fine: the visual +
+    // title still fire, and the first tap on the overlay grants the gesture
+    // for any follow-up tones (not that we need them — the tap dismisses).
+    function playChime() {
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext
+        if (!AC) return
+        const ctx = new AC()
+        const now = ctx.currentTime
+        function tone(freq, startSec, endSec) {
+          const osc = ctx.createOscillator()
+          const g = ctx.createGain()
+          osc.type = 'sine'
+          osc.frequency.value = freq
+          g.gain.setValueAtTime(0, now + startSec)
+          g.gain.linearRampToValueAtTime(0.25, now + startSec + 0.02)
+          g.gain.setValueAtTime(0.25, now + endSec - 0.05)
+          g.gain.linearRampToValueAtTime(0, now + endSec)
+          osc.connect(g); g.connect(ctx.destination)
+          osc.start(now + startSec); osc.stop(now + endSec + 0.05)
+        }
+        tone(880, 0, 0.18)       // A5
+        tone(1320, 0.22, 0.40)   // E6
+        setTimeout(() => { try { ctx.close() } catch {} }, 500)
+      } catch {}
+    }
+
+    playChime()
+    const chimeId = setInterval(playChime, 5000)
+
+    // ── Title flash ──────────────────────────────────────────────────────────
+    // Alternating every 1s so the backgrounded tab title bar nudges them.
+    const originalTitle = document.title
+    let flip = false
+    const titleId = setInterval(() => {
+      document.title = flip ? originalTitle : '🔔 Doctor ready — Tere'
+      flip = !flip
+    }, 1000)
+
+    // ── Backup auto-navigate ─────────────────────────────────────────────────
+    // If the patient hasn't tapped Join within 45s (e.g. they're on a call
+    // on another app and can't get to the tab), send them through anyway.
+    // Matches the old silent-redirect behaviour as a safety net.
+    const fallbackId = setTimeout(() => navigate('/call'), 45000)
+
+    return () => {
+      clearInterval(chimeId)
+      clearInterval(titleId)
+      clearTimeout(fallbackId)
+      document.title = originalTitle
+    }
+  }, [ringing, navigate])
+
   return (
     <div style={{
       minHeight: '100dvh',
@@ -633,6 +706,48 @@ export default function WaitingRoom() {
       display: 'flex',
       flexDirection: 'column',
     }}>
+      {/* ── Ring overlay ──────────────────────────────────────────────────────
+          Full-screen take-over when the provider has started the call. Audio
+          chime + title flash are handled by the ringing useEffect above; this
+          is the visual + the tap-to-join affordance. Z-index high so it sits
+          above the stuck-state banner, pharmacy picker, and cancel modal. */}
+      {ringing && (
+        <div style={{
+          position: 'fixed', inset: 0, zIndex: 9999,
+          background: 'linear-gradient(160deg, #0B6E76 0%, #065F68 100%)',
+          display: 'flex', flexDirection: 'column',
+          alignItems: 'center', justifyContent: 'center',
+          padding: '2rem', fontFamily: 'Plus Jakarta Sans, sans-serif',
+          animation: 'tereRingFlash 1.4s ease-in-out infinite',
+        }}>
+          <div style={{ fontSize: '4rem', marginBottom: '1rem' }}>📞</div>
+          <div style={{ fontSize: '1.875rem', fontWeight: 800, color: 'white', marginBottom: '.5rem', textAlign: 'center', lineHeight: 1.2 }}>
+            Your doctor is ready
+          </div>
+          <div style={{ fontSize: '1.0625rem', color: 'rgba(255,255,255,.85)', marginBottom: '2.5rem', textAlign: 'center' }}>
+            {providerName ? `${providerName} is waiting for you` : 'Tap to join the call now'}
+          </div>
+          <button
+            onClick={() => { setRinging(false); navigate('/call') }}
+            style={{
+              background: 'white', color: '#0B6E76', border: 'none',
+              borderRadius: 999, padding: '1.25rem 3rem',
+              fontSize: '1.25rem', fontWeight: 800, cursor: 'pointer',
+              boxShadow: '0 8px 32px rgba(0,0,0,.28)',
+              minWidth: 220,
+            }}
+          >
+            Join call
+          </button>
+          <style>{`
+            @keyframes tereRingFlash {
+              0%, 100% { filter: brightness(1); }
+              50%      { filter: brightness(1.15); }
+            }
+          `}</style>
+        </div>
+      )}
+
 {/* Header */}
       <div style={{ padding: '1.25rem 1.5rem', paddingTop: 'calc(1.25rem + env(safe-area-inset-top, 0px))' }}>
         <div style={{ fontFamily: 'Cormorant Garamond, serif', fontStyle: 'italic', color: 'rgba(212,238,240,.8)', fontSize: '1.3rem' }}>Tere</div>
