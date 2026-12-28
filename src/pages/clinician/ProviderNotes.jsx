@@ -651,9 +651,30 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
         // Draft moved to sessionStorage so PHI-carrying note content dies
         // when the tab closes. Purges after logout survive naturally.
         // Blacklock WEB-0923-0708178226.
+        //
+        // Stale-draft guard added 2026-12-28: if a prior popup open called
+        // runGenerate against an empty transcript (the agent race fixed in
+        // 94276f8), it wrote a sparse/empty draft to sessionStorage. On
+        // reopen that draft gets restored BEFORE runGenerate fires, so the
+        // provider never gets another AI pass even after the transcript
+        // has landed in the DB. Treat a localDraft as useless if its
+        // noteText is empty AND the consult now has a real transcript —
+        // fall through to runGenerate instead of restoring the empty stub.
         const localDraft = sessionStorage.getItem(draftKey)
         if (localDraft) {
-          try { restoreDraft(JSON.parse(localDraft)); setLoading(false); return } catch {}
+          try {
+            const parsed = JSON.parse(localDraft)
+            const draftNoteEmpty = !parsed?.noteText || !parsed.noteText.trim()
+            const haveFreshTranscript = !!data?.transcript && data.transcript.trim().length > 50
+            if (draftNoteEmpty && haveFreshTranscript) {
+              sessionStorage.removeItem(draftKey)
+              // fall through to the runGenerate path below
+            } else {
+              restoreDraft(parsed); setLoading(false); return
+            }
+          } catch { /* unparseable draft — nuke it and continue */
+            try { sessionStorage.removeItem(draftKey) } catch {}
+          }
         }
         if (data.notes_finalised && data.notes_final) {
           try {
