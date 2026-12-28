@@ -108,22 +108,75 @@ const TEAL  = '#0B6E76'
 const NAVY  = '#0D2B45'
 const GREEN = '#059669'
 
+// Common ACC injury read codes for NZ urgent care. Expanded 2026-12-28
+// (Patrick) from 15 → 55 entries covering head/neck/trunk/upper/lower limb
+// wounds + sprains + fractures + burns + eye/finger injuries. Provider can
+// filter this list by typing in the search box above the picker. Non-ACC
+// codes (UTI/URTI/chest pain etc.) removed — this picker is behind the
+// isAcc gate, so only injury-shaped codes belong here.
 const ACC_READ_CODES = [
-  { code:'S30', label:'Ankle sprain' },
-  { code:'S39', label:'Other ankle injury' },
-  { code:'M13', label:'Laceration' },
-  { code:'M10', label:'Contusion / bruise' },
-  { code:'N17', label:'UTI' },
-  { code:'H05', label:'URTI' },
-  { code:'H06', label:'Tonsillitis' },
-  { code:'K22', label:'Chest pain' },
-  { code:'A84', label:'Back pain' },
-  { code:'S20', label:'Wrist sprain' },
-  { code:'F29', label:'Eye injury' },
-  { code:'S60', label:'Finger injury' },
-  { code:'T14', label:'Burn' },
-  { code:'A09', label:'Headache' },
-  { code:'R05', label:'Cough' },
+  // Head / face / eye
+  { code:'S000', label:'Superficial injury of scalp' },
+  { code:'S010', label:'Open wound of scalp' },
+  { code:'S019', label:'Open wound of head, part unspecified' },
+  { code:'S020', label:'Fracture of vault of skull' },
+  { code:'S061', label:'Concussion / traumatic brain injury (closed)' },
+  { code:'F29',  label:'Eye injury (foreign body / corneal abrasion)' },
+  // Neck / back
+  { code:'S130', label:'Neck sprain / whiplash' },
+  { code:'S230', label:'Thoracic spine sprain' },
+  { code:'S330', label:'Lumbar / low back sprain' },
+  { code:'A84',  label:'Back pain (non-injury — use only if ACC-eligible)' },
+  // Shoulder / upper arm
+  { code:'S430', label:'Shoulder sprain / rotator cuff strain' },
+  { code:'S420', label:'Fracture of clavicle' },
+  { code:'S423', label:'Fracture of shaft of humerus' },
+  // Elbow / forearm
+  { code:'S530', label:'Elbow sprain' },
+  { code:'S520', label:'Fracture of upper end of radius' },
+  { code:'S525', label:'Fracture of lower end of radius (Colles / Smith)' },
+  { code:'S517', label:'Open wound of forearm' },
+  // Wrist / hand
+  { code:'S630', label:'Wrist sprain' },
+  { code:'S20',  label:'Superficial wrist injury (legacy)' },
+  { code:'S610', label:'Open wound of finger (no nail damage)' },
+  { code:'S611', label:'Open wound of finger (with nail damage)' },
+  { code:'S619', label:'Open wound of wrist and hand, unspecified' },
+  { code:'S617', label:'Multiple open wounds of wrist and hand' },
+  { code:'S620', label:'Fracture of scaphoid' },
+  { code:'S626', label:'Fracture of other finger' },
+  { code:'S60',  label:'Finger injury (legacy)' },
+  // Trunk / abdomen
+  { code:'S219', label:'Open wound of thorax, unspecified' },
+  { code:'S311', label:'Open wound of abdominal wall' },
+  // Hip / thigh
+  { code:'S720', label:'Fracture of neck of femur' },
+  { code:'S763', label:'Hamstring strain' },
+  // Knee / leg
+  { code:'S830', label:'Knee sprain (MCL/LCL)' },
+  { code:'S832', label:'Meniscus tear' },
+  { code:'S835', label:'ACL / PCL sprain' },
+  { code:'S829', label:'Fracture of lower leg, unspecified' },
+  { code:'S814', label:'Open wound of lower leg' },
+  // Ankle / foot
+  { code:'S930', label:'Dislocation of ankle' },
+  { code:'S934', label:'Ankle sprain (lateral ligament)' },
+  { code:'S932', label:'Rupture of ligaments at ankle and foot' },
+  { code:'S30',  label:'Ankle sprain (legacy)' },
+  { code:'S39',  label:'Other ankle injury (legacy)' },
+  { code:'S921', label:'Fracture of other tarsal bone' },
+  { code:'S927', label:'Multiple fractures of foot' },
+  { code:'S912', label:'Open wound of toe' },
+  // Soft tissue / generic
+  { code:'M13',  label:'Laceration (generic / site unspecified)' },
+  { code:'M10',  label:'Contusion / bruise' },
+  { code:'T14',  label:'Burn, site unspecified' },
+  { code:'T140', label:'Superficial injury of unspecified body region' },
+  { code:'T141', label:'Open wound of unspecified body region' },
+  { code:'T142', label:'Fracture of unspecified body region' },
+  { code:'T143', label:'Dislocation / sprain of unspecified body region' },
+  // Dental / mouth
+  { code:'S037', label:'Dental injury / knocked tooth' },
 ]
 
 const OUTCOMES = [
@@ -442,6 +495,8 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
   const [accReadCode,    setAccReadCode]    = useState('')
   const [accMechanism,   setAccMechanism]   = useState('')
   const [accBodyPart,    setAccBodyPart]    = useState('')
+  const [accInjuryDate,  setAccInjuryDate]  = useState('')
+  const [accReadFilter,  setAccReadFilter]  = useState('')
   const [accToggleBusy,  setAccToggleBusy]  = useState(false)
   const [outcome,        setOutcome]        = useState('')
   const [showAccConvert, setShowAccConvert] = useState(false)
@@ -720,6 +775,13 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
     if (!contDisposition) {
       setContDisposition(consult.gp_name ? 'gp_letter_sent' : 'patient_no_gp_told_to_enrol')
     }
+    // ACC injury date: surface the patient's triage answer inline without the
+    // provider having to open the convert modal to see it. Only applies when
+    // the consult is already ACC-eligible — non-ACC consults don't render the
+    // field. Trim to YYYY-MM-DD so the <input type=date> accepts the value.
+    if (!accInjuryDate && consult.acc_injury_date) {
+      setAccInjuryDate(String(consult.acc_injury_date).slice(0, 10))
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [consult?.id])
 
@@ -786,6 +848,7 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
     if (d.accReadCode)    setAccReadCode(d.accReadCode)
     if (d.accMechanism)   setAccMechanism(d.accMechanism)
     if (d.accBodyPart)    setAccBodyPart(d.accBodyPart)
+    if (d.accInjuryDate)  setAccInjuryDate(d.accInjuryDate)
     if (d.outcome)        setOutcome(d.outcome)
     if (d.asyncResponse)  setAsyncResponse(d.asyncResponse)
     if (d.safetyNetTemplateId) setSafetyNetTemplateId(d.safetyNetTemplateId)
@@ -917,9 +980,9 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
   // Auto-save draft
   useEffect(() => {
     if (!id || !consult) return
-    const draft = { noteText, workCapacity, dutyLevel, workLimitation, returnDate, accReadCode, accMechanism, accBodyPart, outcome, asyncResponse, safetyNetTemplateId, safetyNetText, contDisposition, contGpName, contGpPractice, contGpEmail, contNotes, contPatientTold }
+    const draft = { noteText, workCapacity, dutyLevel, workLimitation, returnDate, accReadCode, accMechanism, accBodyPart, accInjuryDate, outcome, asyncResponse, safetyNetTemplateId, safetyNetText, contDisposition, contGpName, contGpPractice, contGpEmail, contNotes, contPatientTold }
     sessionStorage.setItem(draftKey, JSON.stringify(draft))
-  }, [noteText, workCapacity, dutyLevel, workLimitation, returnDate, accReadCode, accMechanism, accBodyPart, outcome, asyncResponse, safetyNetTemplateId, safetyNetText, contDisposition, contGpName, contGpPractice, contNotes, contPatientTold])
+  }, [noteText, workCapacity, dutyLevel, workLimitation, returnDate, accReadCode, accMechanism, accBodyPart, accInjuryDate, outcome, asyncResponse, safetyNetTemplateId, safetyNetText, contDisposition, contGpName, contGpPractice, contNotes, contPatientTold])
 
   // ── Thread handlers ───────────────────────────────────────────────────────────
 
@@ -1149,13 +1212,13 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
         ? `${noteText}\n\nVitals interpretation:\n${interpSentences.map(s => '• ' + s).join('\n')}`
         : noteText
 
-      const finalNote = { noteText: noteTextWithInterps, workCapacity, dutyLevel, workLimitation, returnDate, accReadCode, accSection:{ mechanism:accMechanism, bodyPart:accBodyPart }, outcome, providerName, attestedAt:now, actions:actionsRef.current, safetyNet: { templateId: safetyNetTemplateId || 'custom', text: (safetyNetText || '').trim() }, vitalInterpretations: persistedInterps }
+      const finalNote = { noteText: noteTextWithInterps, workCapacity, dutyLevel, workLimitation, returnDate, accReadCode, accSection:{ mechanism:accMechanism, bodyPart:accBodyPart, injuryDate:accInjuryDate || null }, outcome, providerName, attestedAt:now, actions:actionsRef.current, safetyNet: { templateId: safetyNetTemplateId || 'custom', text: (safetyNetText || '').trim() }, vitalInterpretations: persistedInterps }
 
       try {
         await updateConsultation(id, {
           notes_final:   JSON.stringify(finalNote), notes_draft:null, notes_finalised:true,
           notes_finalised_at:now, note_finalised_by:providerName,
-          acc_read_code:accReadCode, work_capacity:workCapacity,
+          acc_read_code:accReadCode, acc_injury_date: isAcc && accInjuryDate ? accInjuryDate : null, work_capacity:workCapacity,
           return_to_work_date: workCapacity !== 'fit' && returnDate ? returnDate : null,
           billing_code: durationSec >= 1800 ? 'CS2T' : 'CS1T',
           outcome, status:'complete', completed_at:consult.completed_at || now,
@@ -2055,16 +2118,49 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
         )}
 
         {/* ACC section — only for video/phone; message consultations cannot lodge ACC claims */}
-        {isAcc && !isAsyncMessage && (
+        {isAcc && !isAsyncMessage && (() => {
+          const filter = (accReadFilter || '').trim().toLowerCase()
+          const filteredCodes = filter
+            ? ACC_READ_CODES.filter(c =>
+                c.code.toLowerCase().includes(filter) ||
+                c.label.toLowerCase().includes(filter))
+            : ACC_READ_CODES
+          const selectedKnown = accReadCode && ACC_READ_CODES.some(c => c.code === accReadCode)
+          return (
           <div style={{ background:'#EFF6FF', borderRadius:14, padding:'1.25rem', marginBottom:12, border:'1px solid #BFDBFE' }}>
             <div style={{ fontSize:'.6875rem', fontWeight:700, textTransform:'uppercase', letterSpacing:'.05em', color:'#1D4ED8', marginBottom:12 }}>ACC section</div>
             <div style={{ marginBottom:10 }}>
               <label style={{ fontSize:'.6875rem', fontWeight:700, textTransform:'uppercase', letterSpacing:'.05em', color:'#3B82F6', display:'block', marginBottom:6 }}>Read code</label>
-              <select value={accReadCode} onChange={e => setAccReadCode(e.target.value)} disabled={isFinalised||isAlreadyResponded}
+              {/* Filter box narrows the picker by code or label — type "hand"
+                  or "S619" to find the matching code. If the exact code the
+                  provider wants isn't in the shortlist, they can type it into
+                  the free-text override below. */}
+              <input value={accReadFilter} onChange={e => setAccReadFilter(e.target.value)}
+                placeholder="Search by code or injury (e.g. hand, S619, wrist)…"
+                readOnly={isFinalised||isAlreadyResponded}
+                style={{ width:'100%', boxSizing:'border-box', padding:'8px 10px', border:'1.5px solid #BFDBFE', borderRadius:8, fontFamily:FF, fontSize:'.875rem', outline:'none', background:isFinalised||isAlreadyResponded?'#F0F6FF':'white', marginBottom:6 }} />
+              <select value={selectedKnown ? accReadCode : ''} onChange={e => { setAccReadCode(e.target.value); setAccReadFilter('') }} disabled={isFinalised||isAlreadyResponded}
                 style={{ width:'100%', padding:'10px 12px', border:'1.5px solid #BFDBFE', borderRadius:8, fontFamily:FF, fontSize:'1rem', outline:'none', background:isFinalised||isAlreadyResponded?'#F0F6FF':'white', WebkitAppearance:'none', appearance:'none' }}>
-                <option value="">Select Read code…</option>
-                {ACC_READ_CODES.map(c => <option key={c.code} value={c.code}>{c.code} — {c.label}</option>)}
+                <option value="">{filter && filteredCodes.length === 0 ? 'No matches — use override below' : 'Select Read code…'}</option>
+                {filteredCodes.map(c => <option key={c.code} value={c.code}>{c.code} — {c.label}</option>)}
               </select>
+              {/* Free-text override: any ICD-10 code the provider knows. Keeps
+                  the shortlist sensible while not forcing them to re-pick when
+                  the specific code isn't curated (e.g. a rare dislocation). */}
+              <input value={selectedKnown ? '' : accReadCode} onChange={e => setAccReadCode(e.target.value.toUpperCase())}
+                placeholder="Or type any ICD-10 code (overrides the picker)"
+                readOnly={isFinalised||isAlreadyResponded}
+                style={{ width:'100%', boxSizing:'border-box', padding:'8px 10px', border:'1.5px solid #DBEAFE', borderRadius:8, fontFamily:FF, fontSize:'.8125rem', outline:'none', background:isFinalised||isAlreadyResponded?'#F0F6FF':'white', marginTop:6 }} />
+            </div>
+            <div style={{ marginBottom:10 }}>
+              <label style={{ fontSize:'.6875rem', fontWeight:700, textTransform:'uppercase', letterSpacing:'.05em', color:'#3B82F6', display:'block', marginBottom:6 }}>Date of injury</label>
+              {/* Patient's triage answer pre-fills via consult.acc_injury_date.
+                  Clamp to today so a provider can't type a future date, which
+                  ACC45 would reject at lodgement. */}
+              <input type="date" value={accInjuryDate} onChange={e => setAccInjuryDate(e.target.value)}
+                max={new Date().toLocaleDateString('en-CA', { timeZone:'Pacific/Auckland' })}
+                readOnly={isFinalised||isAlreadyResponded}
+                style={{ width:'100%', boxSizing:'border-box', padding:'10px 12px', border:'1.5px solid #BFDBFE', borderRadius:8, fontFamily:FF, fontSize:'1rem', outline:'none', background:isFinalised||isAlreadyResponded?'#F0F6FF':'white' }} />
             </div>
             {[
               { key:'accMechanism', label:'Mechanism', val:accMechanism, set:setAccMechanism, placeholder:'How did the injury occur?' },
@@ -2078,7 +2174,8 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
             ))}
             <div style={{ fontSize:'.8125rem', color:'#1D4ED8', fontWeight:600 }}>✓ Three-part ACC45 consent obtained at triage</div>
           </div>
-        )}
+          )
+        })()}
 
         {/* Outcome */}
         <div style={{ background:'white', borderRadius:14, padding:'1.25rem', marginBottom:12, border:`1.5px solid ${!outcome&&!isFinalised&&!isAlreadyResponded?'#FDE68A':'#E2E8F0'}` }}>

@@ -49,7 +49,11 @@ const UPDATE_ALLOWLIST = new Set([
   // ACC extraction fields — provider chart writes these after AI note gen so
   // the Convert-to-ACC modal prefills mechanism + body part + ICD-10 code
   // instead of the provider retyping. All also written by _convert-to-acc.js.
+  // acc_injury_date added 2026-12-28 — ProviderNotes inline ACC section now
+  // persists the date field alongside mechanism/body-part, replacing the
+  // convert-modal-only write path that preceded the UX simplification.
   'acc_injury_details', 'acc_body_part', 'acc_icd10_code', 'acc_icd10_description',
+  'acc_injury_date',
   'mdm_summary', 'plan_summary',
   // Async consult response
   'async_response', 'async_responded_at',
