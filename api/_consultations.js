@@ -449,16 +449,48 @@ export default async function handler(req, res) {
       return res.status(200).json({ consultations: redactList(data || []) })
     }
 
-    // Consults with a payment_intent but not yet complete — billing follow-up panel.
+    // Consults with a REAL Windcave auth, awaiting capture. Previously this
+    // just matched "any row with payment_intent_id set and not complete",
+    // which lied about drafts that opened the Windcave HPP but never
+    // submitted a card. Isla Spence 2026-12-27 was rescued as if she'd paid
+    // because the admin Overview badge trusted this filter. The strict
+    // version now requires payment_authorised_at IS NOT NULL — i.e. FPRN
+    // actually confirmed a bank auth — and payment_captured_at IS NULL —
+    // i.e. money hasn't been collected yet.
     if (filter === 'payment_pending') {
       const cols = projection || 'id, created_at, patient_first_name, patient_last_name, payment_amount, payment_intent_id, status'
       const { data, error } = await supabase
         .from('consultations').select(cols)
-        .not('payment_intent_id', 'is', null)
+        .not('payment_authorised_at', 'is', null)
+        .is('payment_captured_at', null)
         .neq('status', 'complete')
         .eq('is_practice', practice)
         .order('created_at', { ascending: false })
       if (error) { console.error('[consultations] error failed:', error); return res.status(500).json({ error: 'Server error' }) }
+      return res.status(200).json({ consultations: redactList(data || []) })
+    }
+
+    // Consults where the patient opened the Windcave HPP, we attached a
+    // payment_intent_id, and they never completed the payment (no FPRN,
+    // no payment_authorised_at). These are stuck in status='draft' and
+    // invisible to the provider queue. Admin needs to see these so they
+    // can decide: resend the payment link, call the patient, or cancel.
+    // 15-minute age floor keeps patients mid-flow out of the alert.
+    if (filter === 'payment_abandoned') {
+      const cols = projection || 'id, created_at, patient_first_name, patient_last_name, patient_phone, patient_email, payment_amount, payment_intent_id, status'
+      const cutoffNew = new Date(Date.now() - 15 * 60 * 1000).toISOString()
+      const cutoffOld = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+      const { data, error } = await supabase
+        .from('consultations').select(cols)
+        .eq('status', 'draft')
+        .not('payment_intent_id', 'is', null)
+        .is('payment_authorised_at', null)
+        .eq('is_practice', practice)
+        .lt('created_at', cutoffNew)
+        .gt('created_at', cutoffOld)
+        .order('created_at', { ascending: false })
+        .limit(50)
+      if (error) { console.error('[consultations] payment_abandoned failed:', error); return res.status(500).json({ error: 'Server error' }) }
       return res.status(200).json({ consultations: redactList(data || []) })
     }
 

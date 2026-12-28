@@ -398,6 +398,10 @@ export async function getPaymentPendingConsultations(columns = null) {
   const params = columns ? { columns } : {}
   return consultsFilter('payment_pending', params)
 }
+export async function getPaymentAbandonedConsultations(columns = null) {
+  const params = columns ? { columns } : {}
+  return consultsFilter('payment_abandoned', params)
+}
 export async function getRatedConsultations(columns = null) {
   const params = columns ? { columns } : {}
   return consultsFilter('rated', params)

@@ -3067,7 +3067,7 @@ function OverviewDashboard({ setAdminTab }) {
       const nzNow = new Date(new Date().toLocaleString('en-US', { timeZone: 'Pacific/Auckland' }))
       const startOfDayIso = new Date(nzNow.getFullYear(), nzNow.getMonth(), nzNow.getDate()).toISOString()
 
-      const [queueR, pendingR, ticketsR, todayR, capturedR, flaggedR, complaintsR, failedR, auditR] = await Promise.allSettled([
+      const [queueR, pendingR, ticketsR, todayR, capturedR, flaggedR, complaintsR, failedR, auditR, abandonedR] = await Promise.allSettled([
         apiFetch('/api/get-queue').then(r => r.json()),
         apiFetch('/api/prescriptions?filter=pending_count').then(r => r.json()),
         apiFetch('/api/patient-support?status=new').then(r => r.json()),
@@ -3077,6 +3077,7 @@ function OverviewDashboard({ setAdminTab }) {
         apiFetch('/api/complaints').then(r => r.json()).catch(() => ({ complaints: [] })),
         getPaymentPendingConsultations('id, patient_first_name, patient_last_name, payment_amount, created_at').catch(() => []),
         apiFetch('/api/audit?limit=15').then(r => r.json()).catch(() => ({ logs: [] })),
+        getPaymentAbandonedConsultations('id, patient_first_name, patient_last_name, patient_phone, patient_email, payment_amount, created_at').catch(() => []),
       ])
 
       const queue         = queueR.status === 'fulfilled' ? (queueR.value?.consultations || []) : []
@@ -3088,6 +3089,7 @@ function OverviewDashboard({ setAdminTab }) {
       const complaints    = complaintsR.status === 'fulfilled' ? (complaintsR.value?.complaints || []) : []
       const failed        = failedR.status === 'fulfilled' ? (failedR.value || []) : []
       const auditLogs     = auditR.status === 'fulfilled' ? (auditR.value?.logs || []) : []
+      const abandoned     = abandonedR.status === 'fulfilled' ? (abandonedR.value || []) : []
 
       const activeQueue = queue.filter(c => ['waiting','vitals_requested','vitals_complete','ready'].includes(c.status))
       // Revenue = money captured today, independent of whether notes are
@@ -3119,6 +3121,21 @@ function OverviewDashboard({ setAdminTab }) {
         title: `Awaiting capture: $${((f.payment_amount || 0) / 100).toFixed(0)}`,
         subtitle: `${f.patient_first_name || 'Patient'} ${f.patient_last_name || ''} · hold on card, notes not finalised`,
         goto: 'finance',
+      }))
+      // Payment abandoned — patient opened Windcave but never completed.
+      // Red so it stands out from the orange awaiting-capture (which is a
+      // normal mid-consult state). These patients are invisible to the queue
+      // and need admin intervention: call them, resend the link, or cancel.
+      // Reason: Isla Spence 2026-12-27 incident — before this alert existed,
+      // these drafts just sat silently with payment_intent_id attached and
+      // nobody noticed until the patient complained.
+      abandoned.slice(0, 5).forEach(a => newAlerts.push({
+        kind: 'payment_abandoned',
+        color: '#DC2626',
+        icon: '🚨',
+        title: `Payment abandoned: $${((a.payment_amount || 0) / 100).toFixed(0)}`,
+        subtitle: `${a.patient_first_name || 'Patient'} ${a.patient_last_name || ''} · opened payment page, never completed · ${a.patient_phone || a.patient_email || 'no contact'}`,
+        goto: 'operations',
       }))
       flagged.slice(0, 5).forEach(f => newAlerts.push({
         kind: 'flagged_note',
