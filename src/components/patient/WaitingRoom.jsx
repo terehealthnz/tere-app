@@ -262,13 +262,61 @@ export default function WaitingRoom() {
 
   // Presence heartbeat — pings /api/patient-heartbeat every 15s so the provider's
   // Call button can decide LiveKit-vs-phone routing based on how recently the
-  // patient was seen (server treats <30s as "online"). Fire once on mount for
-  // instant presence, then on interval.
+  // patient was seen. Server gate threshold is 120s (patientPresence.js).
+  //
+  // The plain setInterval is fragile on real mobile hardware: iOS Safari
+  // throttles/suspends timers 20-40s after the tab backgrounds (screen off,
+  // user swipes to Messages to copy the SMS link, Safari tab-switch, etc.)
+  // and one lost tick on a network flap has no retry. The waiting-room gate
+  // then reports the patient as "not present" even though she's physically
+  // there — the 2026-12-28 Jennison incident shape. Three additive triggers
+  // keep `last_seen_at` fresh around those backgrounding windows without
+  // changing the server threshold:
+  //
+  //   (1) visibilitychange → fire heartbeat immediately when the tab regains
+  //       focus. Covers "she came back to the page" after reading the SMS.
+  //   (2) pagehide → navigator.sendBeacon the heartbeat before the tab
+  //       suspends. Guarantees last_seen_at is at most ~1s stale when iOS
+  //       pauses the ticker. sendBeacon runs even after the handler returns
+  //       so it survives backgrounding; regular fetch gets killed.
+  //   (3) online → fire heartbeat when the network recovers. Covers rural
+  //       4G/Starlink flaps that would otherwise burn a missed tick.
   useEffect(() => {
     if (!consultationId || consultationId.startsWith('demo')) return
     sendPatientHeartbeat(consultationId)
     const id = setInterval(() => sendPatientHeartbeat(consultationId), 15000)
-    return () => clearInterval(id)
+
+    function onVisible() {
+      if (document.visibilityState === 'visible') sendPatientHeartbeat(consultationId)
+    }
+    function onOnline() { sendPatientHeartbeat(consultationId) }
+    function onPageHide() {
+      // sendBeacon returns false if queue is full or the browser rejects
+      // the call; we don't retry because the next mount (or the next visible
+      // fire on return) will bump last_seen_at anyway. Empty body is fine —
+      // the endpoint only reads the `id` query param.
+      try {
+        const url = `/api/patient-heartbeat?id=${encodeURIComponent(consultationId)}`
+        if (navigator.sendBeacon) {
+          navigator.sendBeacon(url, new Blob([], { type: 'application/octet-stream' }))
+        } else {
+          // Older browsers: best-effort sync fetch with keepalive so it
+          // survives the unload handler returning.
+          fetch(url, { method: 'POST', keepalive: true }).catch(() => {})
+        }
+      } catch {}
+    }
+
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('online', onOnline)
+    window.addEventListener('pagehide', onPageHide)
+
+    return () => {
+      clearInterval(id)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('pagehide', onPageHide)
+    }
   }, [consultationId])
 
   // Flip in_waiting_room=true so this consult becomes visible in the provider
