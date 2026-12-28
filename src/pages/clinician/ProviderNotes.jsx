@@ -781,6 +781,39 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
     setGenError(null)
     try {
       const isAsync = consultData.consultation_subtype === 'async_message' || consultData.consultation_type === 'message'
+
+      // Transcript-write race fix (Patrick + Rachel + Ian 2026-12-28). The Fly
+      // scribe agent writes consultations.transcript AFTER the LiveKit room
+      // closes, which can trail End Call by 5-30 s. Client-scribe's stopScribe
+      // upload has the same shape on a shorter timescale. When the provider
+      // clicks Complete Encounter, this component mounts instantly, reads
+      // consult.transcript (still empty), and calls runGenerate with no
+      // transcript — AI returns an empty SOAP note and the provider ends up
+      // typing everything by hand against a blank textarea. Poll the DB for
+      // up to ~15 s (10 x 1.5 s) for the transcript to show up before giving
+      // up. Only if we don't already have one locally AND the consult ended
+      // recently (so we aren't waiting on a transcript that's never coming
+      // for an old reopened chart).
+      if (!isAsync && !transcriptRef.current && consultData?.id) {
+        const endedAt = consultData.completed_at
+          ? new Date(consultData.completed_at).getTime()
+          : Date.now()
+        const ageMs = Date.now() - endedAt
+        if (ageMs < 2 * 60 * 1000) {
+          for (let i = 0; i < 10; i++) {
+            try {
+              const fresh = await getConsultation(consultData.id)
+              if (fresh?.transcript && fresh.transcript.trim()) {
+                transcriptRef.current = fresh.transcript
+                setConsult(fresh)
+                break
+              }
+            } catch { /* non-fatal — fall through to empty transcript */ }
+            await new Promise(r => setTimeout(r, 1500))
+          }
+        }
+      }
+
       const asyncTranscript = isAsync
         ? [
             '[ASYNC MESSAGE CONSULTATION]',
