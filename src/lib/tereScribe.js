@@ -9,7 +9,69 @@ import { apiFetch } from './api'
 // 2026-09-28 - Transcribe rejected en-NZ and the empty-blob race + missing
 // UI on Chime broke the whole path before launch. Deepgram returns text
 // inline in <0.5s for a 10-min call - no polling, no job IDs.
-export async function transcribeAudio(audioBlob) {
+//
+// Upload strategy:
+//   - Short clips (<3 MB, ~1-2 min) go direct body POST to /api/transcribe.
+//     Fastest path; no S3 round-trip.
+//   - Longer clips presign S3, PUT the blob directly to S3, then call
+//     /api/transcribe with { s3Url }. Server passes the S3 URL to Deepgram's
+//     URL-fetch mode. Keeps the audio bytes off Vercel entirely so we don't
+//     hit the 4.5 MB serverless function body cap (Dianne Jennison 2026-12-28:
+//     a 20 min webm blob 413'd as FUNCTION_PAYLOAD_TOO_LARGE).
+//
+// consultationId is needed to key the S3 object. Pass it through from the
+// recorder caller; tiny clips without one fall back to the direct path.
+const DIRECT_POST_MAX_BYTES = 3 * 1024 * 1024
+
+export async function transcribeAudio(audioBlob, consultationId) {
+  if (!audioBlob || audioBlob.size === 0) return ''
+
+  const useS3 = consultationId && audioBlob.size > DIRECT_POST_MAX_BYTES
+
+  if (useS3) {
+    // 1. Presign — server mints a one-use PUT + GET URL pair.
+    const presignRes = await apiFetch('/api/scribe-upload-url', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        consultationId,
+        contentType: audioBlob.type || 'audio/webm',
+      }),
+    })
+    if (!presignRes.ok) {
+      const err = await presignRes.text().catch(() => '')
+      throw new Error(`Upload URL failed: ${err || presignRes.status}`)
+    }
+    const { uploadUrl, downloadUrl } = await presignRes.json()
+
+    // 2. PUT blob directly to S3 (no apiFetch — different host, no cookies).
+    //    Must send the exact same Content-Type we presigned with, otherwise
+    //    S3 rejects with SignatureDoesNotMatch.
+    const putRes = await fetch(uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': audioBlob.type || 'audio/webm' },
+      body: audioBlob,
+    })
+    if (!putRes.ok) {
+      const err = await putRes.text().catch(() => '')
+      throw new Error(`S3 upload failed: ${putRes.status} ${err.slice(0, 200)}`)
+    }
+
+    // 3. Ask Deepgram to fetch from S3 via the presigned GET URL.
+    const transRes = await apiFetch('/api/transcribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ s3Url: downloadUrl }),
+    })
+    if (!transRes.ok) {
+      const err = await transRes.text().catch(() => '')
+      throw new Error(`Transcription failed: ${err || transRes.status}`)
+    }
+    const body = await transRes.json()
+    return body.text || ''
+  }
+
+  // Short-clip / no-consult-id fast path.
   const res = await apiFetch('/api/transcribe', {
     method: 'POST',
     headers: { 'Content-Type': audioBlob.type || 'audio/webm' },

@@ -913,7 +913,7 @@ export default function ProviderConsult({ popupMode = false, onEnd, onCapture, c
         console.warn('[scribe] Empty audio blob — skipping transcribe (would 400)')
         return null
       }
-      const text = await transcribeAudio(blob)
+      const text = await transcribeAudio(blob, id)
       console.log('[scribe] transcribe completed', { chars: text?.length })
       setTranscript(text)
       setCallNotes(n => n ? `${n}\n\n[Transcript]\n${text}` : `[Transcript]\n${text}`)

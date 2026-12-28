@@ -199,6 +199,11 @@ const AUTH_REQUIRED_ROUTES = new Set([
   'windcave-complete', 'windcave-refund', 'capture-consult',
   // Windcave live-cred smoke test (admin-only, checks env + auth against Windcave)
   'windcave-health',
+  // Scribe audio presigner — only providers should be able to mint S3 PUT URLs
+  // (otherwise anyone can spam uploads and drive the bucket bill). transcribe
+  // itself stays open because the Live Subtitles path hits it anonymously
+  // during video calls.
+  'scribe-upload-url',
 ])
 
 // Routes where the magic-link patient portal session (x-patient-token header
@@ -223,7 +228,7 @@ const PAYMENT_ROUTES = new Set(['create-payment-intent', 'capture-payment', 'can
 // 20/15min/IP so a single patient's triage (~1 assess-acc + ~1 verify-acc)
 // has 10× headroom while a cost-abuse flood is capped at ~$0.30/15min/IP
 // on Bedrock Sonnet pricing.
-const AI_TIGHT_RATE_ROUTES = new Set(['assess-acc', 'verify-acc', 'transcribe'])
+const AI_TIGHT_RATE_ROUTES = new Set(['assess-acc', 'verify-acc', 'transcribe', 'scribe-upload-url'])
 
 function checkRateLimit(key, maxReqs, windowMs) {
   const now = Date.now()
@@ -417,6 +422,7 @@ const ROUTES = {
   'au-waitlist':               () => import('./_au-waitlist.js'),
   'send-to-gp':                () => import('./_send-to-gp.js'),
   'transcribe':                () => import('./_transcribe.js'),
+  'scribe-upload-url':         () => import('./_scribe-upload-url.js'),
   'translate':                 () => import('./_translate.js'),
   'verify-acc':                () => import('./_verify-acc.js'),
   'schedule':                  () => import('./_schedule.js'),
@@ -534,6 +540,10 @@ const ROUTES = {
   'lab-orders':                () => import('./_lab-orders.js'),
   'radiology-reports':         () => import('./_radiology-reports.js'),
   'telnyx-inbound-fax':        () => import('./_telnyx-inbound-fax.js'),
+  // Inbound voice IVR triage for practice-scoped intake. Ed25519-verified
+  // Telnyx Call Control webhook, no shared auth. See _telnyx-voice-webhook.js
+  // for the full IVR state machine + Telnyx portal config.
+  'telnyx-voice-webhook':      () => import('./_telnyx-voice-webhook.js'),
   'imaging-reviews':           () => import('./_imaging-reviews.js'),
   'imaging-review':            () => import('./_imaging-review.js'),
   'job-listings':              () => import('./_job-listings.js'),
