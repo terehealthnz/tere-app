@@ -166,6 +166,11 @@ export default function WaitingRoom() {
   const [uploading, setUploading]     = useState(false)
   const [uploadMsg, setUploadMsg]     = useState(null)
   const [uploadedCount, setUploadedCount] = useState(0)
+  // Confirm modal for the Cancel button. Added 2026-12-28 after the Dianne
+  // Margaret Jordan incident where a paid+waiting consult was cancelled by
+  // an accidental tap; the patient then re-triaged twice before completing
+  // payment again, leaving two orphan $65 auths on her card.
+  const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false)
   const [pharmacyName, setPharmacyName] = useState(null)
   const [pharmacyId, setPharmacyId] = useState(null)
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -874,11 +879,45 @@ export default function WaitingRoom() {
           </div>
         )}
 
-        {/* Cancel */}
-        <button onClick={cancelConsultation}
+        {/* Cancel — opens confirm modal rather than firing immediately. See
+            cancelConfirmOpen note above for incident anchor. */}
+        <button onClick={() => setCancelConfirmOpen(true)}
           style={{ background: 'rgba(255,255,255,.08)', border: '1px solid rgba(255,255,255,.2)', color: 'rgba(255,255,255,.7)', fontSize: '.9375rem', cursor: 'pointer', padding: '.75rem 1.5rem', borderRadius: 10, fontFamily: 'Plus Jakarta Sans, sans-serif', fontWeight: 600 }}>
           {t.cancelBtn}
         </button>
+
+        {/* Cancel confirmation modal. Explicit two-step gesture prevents the
+            mis-tap scenario. Copy spells out both consequences (lose place in
+            queue AND release the card hold) so patients who really want to
+            leave aren't confused and patients who tapped by accident back out. */}
+        {cancelConfirmOpen && (
+          <div
+            onClick={() => setCancelConfirmOpen(false)}
+            style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.65)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999, padding: '1.25rem', backdropFilter: 'blur(4px)' }}>
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{ background: '#0D2B45', border: '1px solid rgba(255,255,255,.12)', borderRadius: 16, padding: '1.75rem 1.5rem', maxWidth: 380, width: '100%', boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
+              <div style={{ color: 'white', fontSize: '1.0625rem', fontWeight: 700, marginBottom: '.75rem', fontFamily: 'Plus Jakarta Sans, sans-serif' }}>
+                Cancel this consult?
+              </div>
+              <div style={{ color: 'rgba(255,255,255,.75)', fontSize: '.9375rem', lineHeight: 1.5, marginBottom: '1.5rem', fontFamily: 'Plus Jakarta Sans, sans-serif' }}>
+                You'll lose your place in the queue and your $65 card hold will be released. If you want to see a doctor you'll need to start over, which means paying again.
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '.625rem' }}>
+                <button
+                  onClick={() => { setCancelConfirmOpen(false); cancelConsultation() }}
+                  style={{ background: '#dc2626', border: 'none', color: 'white', fontSize: '.9375rem', fontWeight: 700, padding: '.8125rem 1rem', borderRadius: 10, cursor: 'pointer', fontFamily: 'Plus Jakarta Sans, sans-serif' }}>
+                  Yes, cancel my consult
+                </button>
+                <button
+                  onClick={() => setCancelConfirmOpen(false)}
+                  style={{ background: 'rgba(255,255,255,.1)', border: '1px solid rgba(255,255,255,.2)', color: 'white', fontSize: '.9375rem', fontWeight: 600, padding: '.8125rem 1rem', borderRadius: 10, cursor: 'pointer', fontFamily: 'Plus Jakarta Sans, sans-serif' }}>
+                  Keep waiting
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
       )}
       {/* end !stuckState guard */}

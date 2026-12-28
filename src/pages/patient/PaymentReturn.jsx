@@ -41,6 +41,21 @@ export default function PaymentReturn() {
   useEffect(() => {
     const embedded = inIframe()
 
+    // Funnel instrumentation — pairs with `payment_session_created` fired
+    // in Payment.jsx startSession success. If a session_id has `created`
+    // but never `returned`, the patient abandoned inside the Windcave
+    // iframe (Isla Spence 2026-12-27 shape — session made, no HPP submit,
+    // no FPRN, no return — fully invisible without this event). Fires on
+    // Mode A (iframe) and Mode B (top-level) so we capture both paths.
+    try {
+      import('../../lib/funnelClient').then(({ fireFunnelEvent }) => {
+        fireFunnelEvent('payment_returned', {
+          consultationId,
+          meta: { status: hintedStatus || 'unknown', embedded },
+        })
+      }).catch(() => {})
+    } catch {}
+
     // Mode A — inside the Payment.jsx iframe. Delegate to parent.
     if (embedded) {
       setState({ loading: true, approved: null, error: null, embedded: true })

@@ -190,6 +190,19 @@ function WindcavePayment({ consultationId, accEligible, consultationType }) {
       }
       setSession(data)
       setPhase('ready')
+      // Funnel instrumentation — fires once per successful Windcave session
+      // create. Pairs with the `payment_returned` event from PaymentReturn
+      // so we can measure abandonment INSIDE the Windcave iframe (session
+      // created but never returned = patient closed tab at HPP). Added
+      // 2026-12-28 after Isla Spence incident (session created, no auth,
+      // no FPRN, no return — fully invisible drop-off without this pair).
+      try {
+        const { fireFunnelEvent } = await import('../../lib/funnelClient')
+        fireFunnelEvent('payment_session_created', {
+          consultationId,
+          meta: { intl: !!intl, test_mode: !!(testUnlocked && testPassword) },
+        })
+      } catch {}
     } catch {
       setError('Could not reach payment service. Please try again.')
       setPhase('declined')

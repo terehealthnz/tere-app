@@ -61,10 +61,37 @@ export default function TereIntro({ onStart }) {
       try {
         const { getConsultation } = await import('../../lib/supabase')
         const c = await getConsultation(existingId)
-        const REUSABLE = new Set(['pre_triage','draft'])
-        if (c && REUSABLE.has(c.status)) {
+        // Resume-point routing added 2026-12-28 after the Dianne / Isla
+        // incidents — previously ANY return-visit with an active consult in
+        // session silently restarted triage, which caused both patients to
+        // create duplicate consultation rows (and in Dianne's case, a
+        // duplicate $65 Windcave auth). Now we send the patient back to
+        // where they were:
+        //   pre_triage / draft (no auth yet) — triage from /consent
+        //   waiting (paid, awaiting provider) — straight to WaitingRoom
+        //   in_progress (call in flight) — straight to PatientCall
+        if (c && c.status === 'pre_triage') {
           if (onStart) onStart()
           else navigate('/consent')
+          return
+        }
+        if (c && c.status === 'draft') {
+          // Draft can be either "pre-payment triage" or "payment started
+          // but not completed". If payment_intent_id is set, they bounced
+          // at Windcave; route to /payment so they can retry rather than
+          // re-filling the triage form.
+          if (c.payment_intent_id) {
+            navigate(`/payment?consultationId=${encodeURIComponent(c.id)}`)
+          } else if (onStart) onStart()
+          else navigate('/consent')
+          return
+        }
+        if (c && c.status === 'waiting') {
+          navigate(`/waiting?consultation=${encodeURIComponent(c.id)}`)
+          return
+        }
+        if (c && c.status === 'in_progress') {
+          navigate(`/call?consultation=${encodeURIComponent(c.id)}`)
           return
         }
         // Stale — clear both key variants so nothing downstream
