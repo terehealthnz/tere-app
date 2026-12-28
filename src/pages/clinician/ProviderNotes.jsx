@@ -442,6 +442,7 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
   const [accReadCode,    setAccReadCode]    = useState('')
   const [accMechanism,   setAccMechanism]   = useState('')
   const [accBodyPart,    setAccBodyPart]    = useState('')
+  const [accToggleBusy,  setAccToggleBusy]  = useState(false)
   const [outcome,        setOutcome]        = useState('')
   const [showAccConvert, setShowAccConvert] = useState(false)
   const [actualMethod,   setActualMethod]   = useState(() => sessionStorage.getItem('consultationType') || 'video')
@@ -1886,6 +1887,72 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
           </div>
         )}
 
+        {/* ACC Yes/No toggle — Patrick 2026-12-28 UX rewrite. Single
+            question above the clinical note replaces the clunky
+            "Convert to ACC" button + full-form modal + duplicate entry
+            in the discharge section. Yes flips consult.acc_eligible
+            which makes the existing inline ACC section (Read code /
+            Mechanism / Body part) render below as the one place to
+            enter those details. No duplicate typing. */}
+        {!isAsyncMessage && isNZ() && (
+          <div style={{ background:'white', borderRadius:14, padding:'1rem 1.25rem', marginBottom:12, border:'1.5px solid #E2E8F0' }}>
+            <div style={{ display:'flex', alignItems:'center', gap:12, flexWrap:'wrap' }}>
+              <div style={{ flex:'1 1 auto', minWidth:200 }}>
+                <div style={{ fontWeight:700, fontSize:'.9375rem', color:NAVY }}>Is this an ACC injury consult?</div>
+                <div style={{ color:'#9CA3AF', fontSize:'.75rem', marginTop:2 }}>
+                  Yes opens the ACC Read code and mechanism fields below.
+                </div>
+              </div>
+              <div style={{ display:'flex', gap:8 }}>
+                <button
+                  onClick={async () => {
+                    if (isFinalised || accToggleBusy) return
+                    setAccToggleBusy(true)
+                    try {
+                      await updateConsultation(id, { acc_eligible: 'yes' })
+                      const fresh = await getConsultation(id)
+                      if (fresh) setConsult(fresh)
+                    } catch (e) { console.error('[acc-toggle] yes failed:', e?.message || e) }
+                    setAccToggleBusy(false)
+                  }}
+                  disabled={isFinalised || accToggleBusy}
+                  style={{
+                    padding:'10px 22px', minWidth:72,
+                    border:`2px solid ${isAcc ? '#2563EB' : '#E2E8F0'}`,
+                    background: isAcc ? '#2563EB' : 'white',
+                    color: isAcc ? 'white' : '#6B7280',
+                    borderRadius:8, fontFamily:FF, fontWeight:700, fontSize:'.9375rem',
+                    cursor: isFinalised || accToggleBusy ? 'default' : 'pointer',
+                  }}>
+                  {accToggleBusy && isAcc ? '…' : 'Yes'}
+                </button>
+                <button
+                  onClick={async () => {
+                    if (isFinalised || accToggleBusy) return
+                    setAccToggleBusy(true)
+                    try {
+                      await updateConsultation(id, { acc_eligible: 'no' })
+                      const fresh = await getConsultation(id)
+                      if (fresh) setConsult(fresh)
+                    } catch (e) { console.error('[acc-toggle] no failed:', e?.message || e) }
+                    setAccToggleBusy(false)
+                  }}
+                  disabled={isFinalised || accToggleBusy}
+                  style={{
+                    padding:'10px 22px', minWidth:72,
+                    border:`2px solid ${consult?.acc_eligible === 'no' ? '#6B7280' : '#E2E8F0'}`,
+                    background: consult?.acc_eligible === 'no' ? '#6B7280' : 'white',
+                    color: consult?.acc_eligible === 'no' ? 'white' : '#6B7280',
+                    borderRadius:8, fontFamily:FF, fontWeight:700, fontSize:'.9375rem',
+                    cursor: isFinalised || accToggleBusy ? 'default' : 'pointer',
+                  }}>
+                  {accToggleBusy && consult?.acc_eligible === 'no' ? '…' : 'No'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Clinical note — labelled 'internal' for async */}
         <div style={{ background:'white', borderRadius:14, border:`1.5px solid ${noteConfirmed?'#BBF7D0':'#E2E8F0'}`, marginBottom:12, overflow:'hidden' }}>
           <div style={{ padding:'14px 16px', display:'flex', alignItems:'center', gap:10 }}>
@@ -2023,17 +2090,10 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
             <option value="">Select outcome…</option>
             {OUTCOMES.filter(o => !isAsyncMessage || o.value !== 'acc_lodged').map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
           </select>
-          {/* ACC conversion — only shown here when the AI DIDN'T detect ACC
-              (aiDx.accIcd10Code is empty). AI-detected path folds the confirm
-              action into the Diagnosis card above; showing both would be
-              duplicative. Already-converted status shows in the Diagnosis
-              card too. */}
-          {isNZ() && !isFinalised && !aiDx.accIcd10Code && !consult?.acc_converted_by_provider && consult?.acc_eligible !== 'yes' && (
-            <button type="button" onClick={() => setShowAccConvert(true)}
-              style={{ marginTop:10, width:'100%', padding:'10px 12px', border:'1.5px solid #D97706', borderRadius:8, background:'#FFFBEB', color:'#92400E', cursor:'pointer', fontFamily:FF, fontWeight:700, fontSize:'.875rem' }}>
-              ⚡ Convert to ACC claim (injury)
-            </button>
-          )}
+          {/* Legacy "Convert to ACC claim" button retired 2026-12-28 — the
+              Yes/No toggle above the clinical note is the single entry point
+              now. AI-detected quick-confirm (ConfirmAccModal, via aiDx)
+              still works the same from the Diagnosis card above. */}
         </div>
 
         {showAccConvert && consult && (
