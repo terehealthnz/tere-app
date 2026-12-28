@@ -1972,7 +1972,11 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
                     if (isFinalised || accToggleBusy) return
                     setAccToggleBusy(true)
                     try {
-                      await updateConsultation(id, { acc_eligible: 'yes' })
+                      // Stamp acc_provider_confirmed_at too so the server-side
+                      // ACC gate (api/_consultations.js ~959) accepts the
+                      // decision — flagging ACC without a decision stamp 409s
+                      // on finalise (Philip Hardaker 2026-12-28).
+                      await updateConsultation(id, { acc_eligible: 'yes', acc_provider_confirmed_at: new Date().toISOString() })
                       const fresh = await getConsultation(id)
                       if (fresh) setConsult(fresh)
                     } catch (e) { console.error('[acc-toggle] yes failed:', e?.message || e) }
@@ -1994,7 +1998,7 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
                     if (isFinalised || accToggleBusy) return
                     setAccToggleBusy(true)
                     try {
-                      await updateConsultation(id, { acc_eligible: 'no' })
+                      await updateConsultation(id, { acc_eligible: 'no', acc_provider_declined_at: new Date().toISOString() })
                       const fresh = await getConsultation(id)
                       if (fresh) setConsult(fresh)
                     } catch (e) { console.error('[acc-toggle] no failed:', e?.message || e) }

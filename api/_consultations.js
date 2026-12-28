@@ -73,6 +73,13 @@ const UPDATE_ALLOWLIST = new Set([
   // Approval / admin
   'acc_approval_status', 'acc_draft', 'acc_reviewed_at', 'acc_reviewer_id',
   'is_acc', 'acc_eligible', 'billing_code', 'payment_amount',
+  // ACC decision stamps — set by the inline Yes/No toggle on ProviderNotes
+  // (commit 1ee873d follow-up). The server-side ACC gate (line ~959)
+  // requires one of these to be truthy before it lets a flagged ACC consult
+  // close; without them in the allowlist the toggle PATCH drops the stamp
+  // silently and the finalise then 409s with ACC_UNDECIDED (Philip Hardaker
+  // 2026-12-28 incident).
+  'acc_provider_confirmed_at', 'acc_provider_declined_at',
   'recall_completed', 'controlled_medication_mentioned',
   // Pharmacy
   'pharmacy', 'pharmacy_id',
