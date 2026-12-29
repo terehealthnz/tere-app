@@ -221,16 +221,36 @@ export default async function handler(req, res) {
   if (patch.status === 'waiting') {
     const { data: existing } = await supabase
       .from('consultations')
-      .select('payment_status, payment_intent_id, employer_paid')
+      .select('payment_status, payment_intent_id, employer_paid, status, notes_finalised')
       .eq('id', id)
       .maybeSingle()
     if (!existing) return res.status(404).json({ error: 'Consultation not found' })
-    const paymentOk =
-      ['authorised', 'captured'].includes(existing.payment_status) ||
-      !!existing.payment_intent_id ||
-      existing.employer_paid === true
-    if (!paymentOk) {
-      return res.status(402).json({ error: 'Payment required before entering the provider queue.' })
+
+    // Idempotent completion guard. Once a consult has signed-off notes OR
+    // the provider has marked it complete/cancelled, the patient client
+    // (or a stray WaitingRoom mount, or a second tab) must NOT be able to
+    // revert it to 'waiting' and page providers again. Shape: Sonja van
+    // Seventer 2026-12-28 — finalised at 13:50, something re-PATCHed status
+    // 3 min later and she sat on the queue until manual SQL repair.
+    //
+    // Strip status from the patch instead of 409'ing so any other legit
+    // fields in the same PATCH (heartbeat side-effects, in_waiting_room,
+    // etc.) still apply. The client's other fields may still be useful;
+    // only the status revert is dangerous.
+    const terminalStates = ['complete', 'cancelled', 'no_show', 'expired', 'abandoned']
+    if (existing.notes_finalised === true || terminalStates.includes(existing.status)) {
+      delete patch.status
+      // Also strip in_waiting_room if it's trying to re-enter the queue.
+      // Patient re-opening a completed consult's URL shouldn't re-queue them.
+      if ('in_waiting_room' in patch) delete patch.in_waiting_room
+    } else {
+      const paymentOk =
+        ['authorised', 'captured'].includes(existing.payment_status) ||
+        !!existing.payment_intent_id ||
+        existing.employer_paid === true
+      if (!paymentOk) {
+        return res.status(402).json({ error: 'Payment required before entering the provider queue.' })
+      }
     }
   }
 
