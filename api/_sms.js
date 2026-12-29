@@ -1,4 +1,8 @@
 // SMS with pluggable provider — AWS SNS (default), Telnyx, or Twilio.
+// WhatsApp (via Telnyx) is an optional template-only preferred path for
+// on-call alerts where carrier SMS reliability has bitten us (Rachel on
+// 2degrees NZ, Justin on T-Mobile US — both silently dropping a fraction
+// of transactional SMS).
 //
 // Provider selection: SMS_PROVIDER env var (sns | telnyx | twilio). Falls
 // back to the next configured provider if the primary is unconfigured.
@@ -7,6 +11,16 @@
 // + provider + condition), so keeping the delivery under the same signed
 // BAA is the tidiest compliance story.
 //
+// WhatsApp dispatch rules (only when caller passes whatsappTo + whatsappTemplate):
+//   - WHATSAPP_ENABLED must be 'true'
+//   - Caller is responsible for the per-provider opt-in gate (read
+//     providers.whatsapp_enabled + providers.whatsapp_phone and only pass
+//     whatsappTo when the provider has explicitly opted in)
+//   - Template name must match an APPROVED Meta template for this WABA
+//   - On success → return; on failure → fall through to SMS chain
+// Body stays identical to the template content so SMS fallback reads the
+// same on the provider's phone.
+//
 // Env vars:
 //   SNS:    AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION (already
 //           set for Bedrock — the same IAM key needs `sns:Publish`)
@@ -14,6 +28,11 @@
 //   Telnyx: TELNYX_SMS_API_KEY (or TELNYX_API_KEY), TELNYX_SMS_FROM_NUMBER
 //           (or TELNYX_MESSAGING_PROFILE_ID for high-volume routing)
 //   Twilio: TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER
+//   WA:     TELNYX_API_KEY, TELNYX_WHATSAPP_FROM_NUMBER (e.g. +15559745732),
+//           TELNYX_WHATSAPP_BUSINESS_ACCOUNT_ID (WABA ID),
+//           TELNYX_WHATSAPP_MESSAGING_PROFILE_ID (optional, for shared senders),
+//           WHATSAPP_ENABLED ('true' to arm), WHATSAPP_OPTED_IN_NUMBERS
+//           (comma-separated E.164 list)
 //
 // If nothing is configured, the endpoint returns { ok:true, skipped:true }
 // so callers (initiate-call, async workflow) don't have to guard around it.
@@ -100,6 +119,58 @@ async function sendTelnyx({ to, body }) {
   return { ok: true, id: data?.data?.id, provider: 'telnyx' }
 }
 
+// Telnyx WhatsApp — template-only path for business-initiated messages
+// (Meta policy: no freeform messages outside a 24h customer-service window,
+// so provider alerts MUST go via an approved template).
+//
+// Verified payload shape (tested 2026-12-29):
+//   - URL: POST /v2/messages/whatsapp  (NOT /v2/messages)
+//   - Both `messaging_profile_id` AND `from` required when sending from the
+//     Cloud API shared sender (+15559745732 is Telnyx-owned infrastructure
+//     shared across customers, not a number on the Tere account).
+//   - Template wrapped inside `whatsapp_message` object, not top level.
+//   - Params are positional {{1}}, {{2}}, … pushed via components[].parameters[].
+async function sendWhatsAppTemplate({ to, template }) {
+  const apiKey = process.env.TELNYX_API_KEY || process.env.TELNYX_SMS_API_KEY
+  const from = process.env.TELNYX_WHATSAPP_FROM_NUMBER
+  const profileId = process.env.TELNYX_WHATSAPP_MESSAGING_PROFILE_ID
+  const enabled = (process.env.WHATSAPP_ENABLED || '').toLowerCase() === 'true'
+  if (!enabled) return { ok: false, skipped: true, reason: 'WhatsApp disabled' }
+  if (!apiKey || !from || !profileId) {
+    return { ok: false, skipped: true, reason: 'WhatsApp not configured' }
+  }
+  if (!template?.name) {
+    return { ok: false, skipped: true, reason: 'template name missing' }
+  }
+  const payload = {
+    messaging_profile_id: profileId,
+    from,
+    to,
+    whatsapp_message: {
+      type: 'template',
+      template: {
+        name: template.name,
+        language: { policy: 'deterministic', code: template.language || 'en' },
+        components: template.components || [],
+      },
+    },
+  }
+  try {
+    const r = await fetch('https://api.telnyx.com/v2/messages/whatsapp', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    const data = await r.json().catch(() => ({}))
+    if (!r.ok) {
+      return { ok: false, error: data?.errors?.[0]?.detail || data?.error || `Telnyx WA ${r.status}`, provider: 'whatsapp' }
+    }
+    return { ok: true, id: data?.data?.id, provider: 'whatsapp' }
+  } catch (e) {
+    return { ok: false, error: e.message || 'WhatsApp send failed', provider: 'whatsapp' }
+  }
+}
+
 async function sendTwilio({ to, body }) {
   const accountSid = process.env.TWILIO_ACCOUNT_SID
   const authToken  = process.env.TWILIO_AUTH_TOKEN
@@ -137,7 +208,27 @@ const ESSENTIAL_TYPES = new Set([
 // _security-alert.js that need to send SMS from server-side code. Returns
 // the same shape as the pluggable providers. Skips silently if no provider
 // is configured (rather than throwing) so callers don't crash on dev envs.
-export async function sendSms({ to, body }) {
+//
+// Optional per-recipient WhatsApp routing:
+//   whatsappTo        — E.164 the provider registered for WhatsApp (may
+//                       differ from their SMS mobile; some providers use
+//                       a separate WhatsApp number)
+//   whatsappTemplate  — { name, language?, namespace?, components? }
+//                       Must match an APPROVED Meta template for this WABA.
+// Caller is responsible for reading providers.whatsapp_enabled and only
+// passing whatsappTo when the provider has opted in.
+export async function sendSms({ to, body, whatsappTo, whatsappTemplate }) {
+  // Try WhatsApp first if opted in. Fall through to SMS on any failure.
+  if (whatsappTo && whatsappTemplate) {
+    const waNumber = normaliseNZNumber(whatsappTo)
+    if (waNumber) {
+      const waResult = await sendWhatsAppTemplate({ to: waNumber, template: whatsappTemplate })
+      if (waResult.ok) return waResult
+      // non-ok (skipped or error) → fall through to SMS so the provider
+      // still gets paged even if WhatsApp is misconfigured or the template
+      // got rejected in Meta's queue.
+    }
+  }
   const normalised = normaliseNZNumber(to)
   if (!normalised) return { ok: false, skipped: true, reason: 'invalid phone' }
   const provider = process.env.SMS_PROVIDER || DEFAULT_PROVIDER

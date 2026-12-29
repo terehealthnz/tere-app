@@ -181,6 +181,10 @@ const UPDATE_ALLOWLIST = new Set([
   // Admin-assigned overnight ARC shift flag (2026-11-28). Separate from
   // sms_on_call so daytime self-opt-in can't leak into 3am pager.
   'sms_on_call_overnight',
+  // Per-provider WhatsApp opt-in (2026-12-29). whatsapp_phone optional —
+  // some providers register WhatsApp on a different number than their SMS
+  // mobile (Rachel: US WA, NZ SMS; Justin: Oregon WA, T-Mobile SMS).
+  'whatsapp_enabled', 'whatsapp_phone',
   // Consult-bucket routing allowlist (2026-12-01). NULL = see all queue
   // buckets. Non-empty array = provider only sees consults whose derived
   // bucket matches. See api/_consult-bucket.js for bucket values.
@@ -205,6 +209,9 @@ const SELF_UPDATE_ALLOWLIST = new Set([
   'gst_registered', 'gst_number',
   // On-call SMS ping opt-in + destination number.
   'mobile_phone', 'sms_on_call',
+  // Per-provider WhatsApp preference (2026-12-29). Provider self-service so
+  // Rachel/Justin can add their own WA number without admin involvement.
+  'whatsapp_enabled', 'whatsapp_phone',
 ])
 
 // Columns any authenticated provider may read on any provider row via

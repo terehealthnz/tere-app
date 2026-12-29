@@ -110,6 +110,14 @@ const SECTIONS = [
       { key: 'sms_on_call',  label: 'Text me when a new patient enters the queue', type: 'checkbox' },
     ],
   },
+  {
+    title: 'WhatsApp (alternative to SMS)',
+    subtitle: 'If you prefer WhatsApp over SMS, tick this and we send the on-call alert via WhatsApp instead. Falls back to SMS if WhatsApp delivery fails. Leave the number blank to reuse your mobile; set it if your WhatsApp is registered to a different number. You will need to accept the first message in WhatsApp to open the conversation.',
+    fields: [
+      { key: 'whatsapp_enabled', label: 'Prefer WhatsApp for on-call alerts', type: 'checkbox' },
+      { key: 'whatsapp_phone',   label: 'WhatsApp number (leave blank to reuse mobile)', type: 'phone' },
+    ],
+  },
 ]
 
 export default function MyProfile() {
@@ -126,7 +134,7 @@ export default function MyProfile() {
     if (!providerId) { navigate('/clinician'); return }
     ;(async () => {
       try {
-        const cols = 'id,first_name,last_name,email,credential,specialty,mcnz_registration_number,prescriber_number,cpn,acc_provider_number,scope_of_practice,pgy_level,signature_url,tax_code,ird_number,bank_account,gst_registered,gst_number,gst_bcti_consent_at,gst_bcti_consent_version,provider_type,mobile_phone,sms_on_call'
+        const cols = 'id,first_name,last_name,email,credential,specialty,mcnz_registration_number,prescriber_number,cpn,acc_provider_number,scope_of_practice,pgy_level,signature_url,tax_code,ird_number,bank_account,gst_registered,gst_number,gst_bcti_consent_at,gst_bcti_consent_version,provider_type,mobile_phone,sms_on_call,whatsapp_enabled,whatsapp_phone'
         const r = await apiFetch(`/api/providers?id=${providerId}&columns=${encodeURIComponent(cols)}`)
         if (!r.ok) throw new Error(`Load failed (${r.status})`)
         const j = await r.json()

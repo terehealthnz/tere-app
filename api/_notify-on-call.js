@@ -129,7 +129,7 @@ export async function notifyOnCallProviders({ consultationId, source = 'unknown'
     // admin in the Edit Provider modal.
     const filterCol = isArcOvernight ? 'sms_on_call_overnight' : 'sms_on_call'
     const { data: providers, error: provErr } = await supabase.from('providers')
-      .select('id, first_name, mobile_phone, sms_on_call_last_sent_at')
+      .select('id, first_name, mobile_phone, sms_on_call_last_sent_at, whatsapp_enabled, whatsapp_phone')
       .eq(filterCol, true)
       .eq('is_active', true)
       .not('mobile_phone', 'is', null)
@@ -164,8 +164,28 @@ export async function notifyOnCallProviders({ consultationId, source = 'unknown'
       : 'Tere: new patient in the queue. Open your dashboard to see them.'
     const nowIso = new Date().toISOString()
 
+    // Per-provider WhatsApp routing. ARC overnight stays on SMS until we
+    // ship a separate approved template for that body — the current
+    // terehealth_patient_queue_alert template says "patient in your on-call
+    // queue" which is wrong wording for a rest-home resident alert at 3am.
+    // Template name is env-overridable (WHATSAPP_TEMPLATE_ON_CALL) so Meta-
+    // forced renames don't need a code push — approved name is on the
+    // Telnyx Message Templates tab.
+    const templateName = process.env.WHATSAPP_TEMPLATE_ON_CALL || 'terehealth_patient_queue_alert'
     const results = await Promise.allSettled(eligible.map(async p => {
-      await sendSms({ to: p.mobile_phone, body })
+      const useWhatsApp = p.whatsapp_enabled && !isArcOvernight
+      const whatsappTo = useWhatsApp ? (p.whatsapp_phone || p.mobile_phone) : null
+      const whatsappTemplate = useWhatsApp
+        ? {
+            name: templateName,
+            language: 'en',
+            components: [{
+              type: 'body',
+              parameters: [{ type: 'text', text: p.first_name || 'there' }],
+            }],
+          }
+        : null
+      await sendSms({ to: p.mobile_phone, body, whatsappTo, whatsappTemplate })
       await supabase.from('providers')
         .update({ sms_on_call_last_sent_at: nowIso })
         .eq('id', p.id)
