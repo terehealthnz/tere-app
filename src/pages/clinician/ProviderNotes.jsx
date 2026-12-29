@@ -1215,9 +1215,18 @@ export default function ProviderNotes({ popupMode = false, onEnd, consultationId
       const finalNote = { noteText: noteTextWithInterps, workCapacity, dutyLevel, workLimitation, returnDate, accReadCode, accSection:{ mechanism:accMechanism, bodyPart:accBodyPart, injuryDate:accInjuryDate || null }, outcome, providerName, attestedAt:now, actions:actionsRef.current, safetyNet: { templateId: safetyNetTemplateId || 'custom', text: (safetyNetText || '').trim() }, vitalInterpretations: persistedInterps }
 
       try {
+        // Self-heal the ACC decision stamp. The server-side ACC gate 409s a
+        // flagged-ACC consult without `acc_provider_confirmed_at`. The Yes/No
+        // toggle is supposed to set that, but if the toggle PATCH failed
+        // silently (network blip, stale api function right after deploy,
+        // etc.) finalise would 409 with no way for the provider to recover
+        // except manual SQL (Hardaker 2026-12-28). If we're closing an ACC
+        // consult without a decision stamp, include one in the final PATCH.
+        const needsAccStamp = isAcc && !consult?.acc_provider_confirmed_at
         await updateConsultation(id, {
           notes_final:   JSON.stringify(finalNote), notes_draft:null, notes_finalised:true,
           notes_finalised_at:now, note_finalised_by:providerName,
+          ...(needsAccStamp ? { acc_provider_confirmed_at: now } : {}),
           acc_read_code:accReadCode, acc_injury_date: isAcc && accInjuryDate ? accInjuryDate : null, work_capacity:workCapacity,
           return_to_work_date: workCapacity !== 'fit' && returnDate ? returnDate : null,
           billing_code: durationSec >= 1800 ? 'CS2T' : 'CS1T',
