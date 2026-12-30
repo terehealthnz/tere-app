@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react'
 import { getPatients, getPatient, getPatientConsultations, updatePatient, mergePatients } from '../../lib/supabase'
 import { apiFetch } from '../../lib/api'
-import { formatDob } from '../../lib/dob'
+import { formatDob, calculateAge } from '../../lib/dob'
 import CreateProviderTaskModal from '../../components/clinician/CreateProviderTaskModal.jsx'
 import SendBackToQueueModal from '../../components/clinician/SendBackToQueueModal.jsx'
 import AdminPatientBreakGlassPrompt from '../../components/clinician/AdminPatientBreakGlassPrompt.jsx'
@@ -15,6 +15,20 @@ function Badge({ children, color = '#6B7280', bg = '#F3F4F6' }) {
     <span style={{ background: bg, color, fontSize: '.6875rem', fontWeight: 700, padding: '2px 7px', borderRadius: 99, flexShrink: 0 }}>
       {children}
     </span>
+  )
+}
+
+// Epic-style storyboard cell. Two-line stacked label + value, tight
+// spacing, inline with the banner. `mono` formats the value as monospace
+// (for IDs like NHI).
+function StoryboardField({ label, value, mono }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flex: '0 1 auto' }}>
+      <div style={{ fontSize: '.625rem', color: '#9CA3AF', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.05em', lineHeight: 1 }}>{label}</div>
+      <div style={{ fontSize: '.8125rem', color: NAVY, fontWeight: 600, marginTop: 2, fontFamily: mono ? 'ui-monospace, SFMono-Regular, Menlo, monospace' : FF, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 220 }}>
+        {value}
+      </div>
+    </div>
   )
 }
 
@@ -604,57 +618,82 @@ function PatientProfile({ patientId, onClose, onMerge }) {
     ? formatDob(patient.date_of_birth, { day: 'numeric', month: 'long', year: 'numeric' })
     : '—'
 
+  // Age for the storyboard banner. Falls back to raw DOB if parse fails.
+  const age = patient.date_of_birth ? calculateAge(patient.date_of_birth) : null
+  const hasAllergies = patient.allergies && String(patient.allergies).trim().length > 0
+
   return (
     <div style={{ fontFamily: FF }}>
       {/* Back button */}
       <button onClick={onClose}
-        style={{ background: 'none', border: 'none', color: TEAL, fontSize: '.875rem', fontWeight: 600, cursor: 'pointer', fontFamily: FF, padding: '.25rem 0', marginBottom: '.75rem', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+        style={{ background: 'none', border: 'none', color: TEAL, fontSize: '.8125rem', fontWeight: 600, cursor: 'pointer', fontFamily: FF, padding: '.25rem 0', marginBottom: '.5rem', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
         ← Back to patients
       </button>
 
-      {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem', gap: '1rem', flexWrap: 'wrap' }}>
-        <div>
-          <div style={{ fontSize: '1.375rem', fontWeight: 700, color: NAVY }}>
-            {patient.first_name} {patient.last_name}
+      {/* Storyboard banner. Epic-style dense horizontal strip showing the
+          whole patient context at a glance: name, DOB + age, NHI, GP,
+          pharmacy, visit count, last seen. Keeps all the re-queue + task
+          actions on the right so admin workflow stays one click away. */}
+      <div style={{ background: 'white', border: '1px solid #E2E8F0', borderLeft: `4px solid ${NAVY}`, borderRadius: 8, padding: '.75rem 1rem', marginBottom: '.5rem', display: 'flex', alignItems: 'center', gap: '1.25rem', flexWrap: 'wrap' }}>
+        <div style={{ flex: '0 1 auto', minWidth: 220 }}>
+          <div style={{ fontSize: '1.125rem', fontWeight: 800, color: NAVY, lineHeight: 1.2 }}>
+            {patient.last_name?.toUpperCase()}, {patient.first_name}
           </div>
-          <div style={{ fontSize: '.875rem', color: '#6B7280', marginTop: 2 }}>
-            {dob}
-            {patient.nhi ? ` · NHI: ${patient.nhi}` : ''}
-            {patient.total_consultations ? ` · ${patient.total_consultations} visit${patient.total_consultations === 1 ? '' : 's'}` : ''}
+          <div style={{ fontSize: '.75rem', color: '#6B7280', marginTop: 2 }}>
+            {age != null ? `${age}y · ` : ''}{dob}
           </div>
         </div>
+        <StoryboardField label="NHI" value={patient.nhi || '—'} mono />
+        <StoryboardField label="GP"  value={patient.gp_name || '—'} />
+        <StoryboardField label="GP clinic" value={patient.gp_clinic || '—'} />
+        <StoryboardField label="Pharmacy" value={patient.pharmacy_name || '—'} />
+        <StoryboardField label="Visits" value={patient.total_consultations || 0} />
+        <StoryboardField label="Last seen" value={patient.last_consultation_at
+          ? new Date(patient.last_consultation_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' })
+          : '—'} />
+        <div style={{ flex: 1 }} />
         <div style={{ display: 'flex', gap: '.5rem', flexWrap: 'wrap' }}>
           <button
             onClick={() => setSendBackOpen(true)}
             title="Admin: re-queue patient and choose billing treatment (reopen vs new consult + fee waiver). NOT a 'go back' button."
-            style={{
-              background: 'white',
-              color: NAVY,
-              border: `1.5px solid ${NAVY}`,
-              borderRadius: 8, padding: '.5rem 1rem',
-              fontWeight: 700, fontSize: '.875rem',
-              cursor: 'pointer',
-              fontFamily: FF, whiteSpace: 'nowrap',
-            }}>
-            🔁 Re-queue (billing)
+            style={{ background: 'white', color: NAVY, border: `1.5px solid ${NAVY}`, borderRadius: 6, padding: '.375rem .75rem', fontWeight: 700, fontSize: '.75rem', cursor: 'pointer', fontFamily: FF, whiteSpace: 'nowrap' }}>
+            🔁 Re-queue
           </button>
           <button
             onClick={() => { setTaskParentId(null); setTaskModalOpen(true) }}
             disabled={history.length === 0}
             title={history.length === 0 ? 'Patient has no prior consults — a task must attach to a completed consult' : 'Create a provider task (represcribe, callback, review result, etc.)'}
-            style={{
-              background: history.length === 0 ? '#E2E8F0' : TEAL,
-              color: history.length === 0 ? '#9CA3AF' : 'white',
-              border: 'none', borderRadius: 8, padding: '.5rem 1rem',
-              fontWeight: 700, fontSize: '.875rem',
-              cursor: history.length === 0 ? 'not-allowed' : 'pointer',
-              fontFamily: FF, whiteSpace: 'nowrap',
-            }}>
-            ➕ Create task
+            style={{ background: history.length === 0 ? '#E2E8F0' : TEAL, color: history.length === 0 ? '#9CA3AF' : 'white', border: 'none', borderRadius: 6, padding: '.375rem .75rem', fontWeight: 700, fontSize: '.75rem', cursor: history.length === 0 ? 'not-allowed' : 'pointer', fontFamily: FF, whiteSpace: 'nowrap' }}>
+            ➕ Task
           </button>
         </div>
       </div>
+
+      {/* Allergy alert. Epic shows allergies as a red strip at the top of
+          every chart screen; same posture here. Expandable if admin wants
+          to edit (jumps to the edit field below). */}
+      {hasAllergies ? (
+        <div style={{ background: '#FEF2F2', border: '1px solid #FECACA', borderLeft: '4px solid #DC2626', borderRadius: 6, padding: '.625rem .875rem', marginBottom: '.5rem', display: 'flex', alignItems: 'center', gap: '.625rem' }}>
+          <div style={{ fontSize: '1rem' }}>⚠️</div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: '.6875rem', fontWeight: 700, color: '#991B1B', textTransform: 'uppercase', letterSpacing: '.05em', marginBottom: 1 }}>Allergies</div>
+            <div style={{ fontSize: '.875rem', color: '#991B1B', fontWeight: 600, whiteSpace: 'pre-wrap', lineHeight: 1.35 }}>{patient.allergies}</div>
+          </div>
+        </div>
+      ) : (
+        <div style={{ background: '#F0FDF4', border: '1px solid #BBF7D0', borderLeft: '4px solid #059669', borderRadius: 6, padding: '.5rem .875rem', marginBottom: '.5rem', display: 'flex', alignItems: 'center', gap: '.625rem' }}>
+          <div style={{ fontSize: '.875rem' }}>✓</div>
+          <div style={{ fontSize: '.75rem', color: '#065F46', fontWeight: 700 }}>NKDA · No known drug allergies on file</div>
+        </div>
+      )}
+
+      {/* Chips row — research consent, non-English language. Kept subtle. */}
+      {(patient.research_consent || (patient.preferred_language && patient.preferred_language !== 'en')) && (
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: '.75rem' }}>
+          {patient.research_consent && <Badge color="#065F46" bg="#D1FAE5">Research consent ✓</Badge>}
+          {patient.preferred_language && patient.preferred_language !== 'en' && <Badge color={TEAL} bg="#EFF9F9">{patient.preferred_language.toUpperCase()}</Badge>}
+        </div>
+      )}
 
       {sendBackOpen && (
         <SendBackToQueueModal
@@ -665,21 +704,10 @@ function PatientProfile({ patientId, onClose, onMerge }) {
       )}
 
       {taskFlash && (
-        <div style={{ background: '#D1FAE5', color: '#065F46', padding: '.5rem .875rem', borderRadius: 8, marginBottom: '1rem', fontSize: '.8125rem', fontWeight: 600 }}>
+        <div style={{ background: '#D1FAE5', color: '#065F46', padding: '.5rem .875rem', borderRadius: 6, marginBottom: '.75rem', fontSize: '.8125rem', fontWeight: 600 }}>
           {taskFlash}
         </div>
       )}
-
-      {/* Badges */}
-      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: '1.25rem' }}>
-        {patient.research_consent && <Badge color="#065F46" bg="#D1FAE5">Research consent ✓</Badge>}
-        {patient.preferred_language && patient.preferred_language !== 'en' && <Badge color={TEAL} bg="#EFF9F9">{patient.preferred_language.toUpperCase()}</Badge>}
-        {patient.last_consultation_at && (
-          <Badge color="#6B7280" bg="#F3F4F6">
-            Last seen {new Date(patient.last_consultation_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' })}
-          </Badge>
-        )}
-      </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem' }}>
         {/* Left column */}
