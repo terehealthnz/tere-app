@@ -261,6 +261,254 @@ function EditableField({ label, value, onSave, inputType = 'textarea' }) {
   )
 }
 
+// Epic-style section navigator across the top of the chart. Keeps the
+// sticky storyboard + allergy alert visible, swaps the main panel below.
+function ChartSectionTabs({ active, onChange, counts = {} }) {
+  const TABS = [
+    { id: 'snapshot',   label: 'Snapshot' },
+    { id: 'labs',       label: 'Labs',       count: counts.labs },
+    { id: 'imaging',    label: 'Imaging',    count: counts.imaging },
+    { id: 'encounters', label: 'Encounters', count: counts.encounters },
+    { id: 'documents',  label: 'Documents',  count: counts.documents },
+    { id: 'admin',      label: 'Identity + admin' },
+  ]
+  return (
+    <div style={{ display: 'flex', gap: 2, borderBottom: '2px solid #E2E8F0', marginBottom: '1rem', overflowX: 'auto' }}>
+      {TABS.map(t => {
+        const on = active === t.id
+        return (
+          <button key={t.id} onClick={() => onChange(t.id)}
+            style={{
+              background: 'none', border: 'none',
+              padding: '.625rem 1rem',
+              fontSize: '.8125rem', fontWeight: 700,
+              color: on ? NAVY : '#6B7280',
+              borderBottom: `3px solid ${on ? NAVY : 'transparent'}`,
+              marginBottom: '-2px',
+              cursor: 'pointer', fontFamily: FF,
+              display: 'inline-flex', alignItems: 'center', gap: 6,
+              whiteSpace: 'nowrap',
+            }}>
+            {t.label}
+            {typeof t.count === 'number' && t.count > 0 && (
+              <span style={{ background: on ? NAVY : '#E2E8F0', color: on ? 'white' : '#6B7280', fontSize: '.625rem', padding: '1px 6px', borderRadius: 99 }}>
+                {t.count}
+              </span>
+            )}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+// Inline SVG sparkline for lab trends. Dumb renderer — pass values[]
+// and it autoscales. No deps. Works for 2+ points.
+function Sparkline({ values, refLow, refHigh, width = 110, height = 28, abnormalLast }) {
+  const nums = values.filter(v => Number.isFinite(v))
+  if (nums.length < 2) return <span style={{ fontSize: '.6875rem', color: '#9CA3AF' }}>—</span>
+  const min = Math.min(...nums, refLow ?? Infinity)
+  const max = Math.max(...nums, refHigh ?? -Infinity)
+  const span = max - min || 1
+  const pad = 2
+  const stepX = (width - pad * 2) / (nums.length - 1)
+  const pts = nums.map((v, i) => [pad + i * stepX, height - pad - ((v - min) / span) * (height - pad * 2)])
+  const path = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ')
+  const lastX = pts[pts.length - 1][0]
+  const lastY = pts[pts.length - 1][1]
+  // Reference-range shaded band if refLow/refHigh provided.
+  let bandY = null, bandH = null
+  if (Number.isFinite(refLow) && Number.isFinite(refHigh) && refLow < refHigh) {
+    const yTop    = height - pad - ((refHigh - min) / span) * (height - pad * 2)
+    const yBottom = height - pad - ((refLow  - min) / span) * (height - pad * 2)
+    bandY = Math.max(0, yTop); bandH = Math.min(height, yBottom) - bandY
+  }
+  return (
+    <svg width={width} height={height} style={{ display: 'block' }}>
+      {bandY != null && bandH > 0 && (
+        <rect x={0} y={bandY} width={width} height={bandH} fill="#DCFCE7" opacity="0.5" />
+      )}
+      <path d={path} fill="none" stroke={abnormalLast ? '#DC2626' : '#0B6E76'} strokeWidth={1.5} />
+      <circle cx={lastX} cy={lastY} r={2.5} fill={abnormalLast ? '#DC2626' : '#0B6E76'} />
+    </svg>
+  )
+}
+
+// Larger trend chart shown when a lab row is expanded. Full axes, point
+// dots, hover value labels, reference-range shading if available.
+function TrendChart({ series, unit, refLow, refHigh }) {
+  const W = 600, H = 180, L = 46, R = 16, T = 12, B = 32
+  const nums = series.map(s => s.value).filter(v => Number.isFinite(v))
+  if (nums.length < 2) return <div style={{ fontSize: '.75rem', color: '#9CA3AF', padding: '1rem' }}>Not enough data points for a trend.</div>
+  const ts = series.map(s => new Date(s.collected_at).getTime())
+  const tMin = Math.min(...ts), tMax = Math.max(...ts)
+  const tSpan = tMax - tMin || 1
+  const vLow = Math.min(...nums, refLow ?? Infinity)
+  const vHigh = Math.max(...nums, refHigh ?? -Infinity)
+  const vSpan = vHigh - vLow || 1
+  const xOf = t => L + ((t - tMin) / tSpan) * (W - L - R)
+  const yOf = v => T + (1 - (v - vLow) / vSpan) * (H - T - B)
+  const pts = series.map(s => ({ x: xOf(new Date(s.collected_at).getTime()), y: yOf(s.value), s }))
+  const path = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')
+  const ticks = 4
+  const vTicks = Array.from({ length: ticks + 1 }, (_, i) => vLow + (vSpan * i / ticks))
+  let bandY = null, bandH = null
+  if (Number.isFinite(refLow) && Number.isFinite(refHigh) && refLow < refHigh) {
+    bandY = yOf(refHigh); bandH = yOf(refLow) - bandY
+  }
+  return (
+    <svg width={W} height={H} style={{ display: 'block', maxWidth: '100%' }}>
+      {bandY != null && bandH > 0 && (
+        <rect x={L} y={bandY} width={W - L - R} height={bandH} fill="#DCFCE7" opacity="0.5" />
+      )}
+      {vTicks.map((v, i) => (
+        <g key={i}>
+          <line x1={L} y1={yOf(v)} x2={W - R} y2={yOf(v)} stroke="#F3F4F6" strokeDasharray="2 2" />
+          <text x={L - 6} y={yOf(v) + 3} fontSize="9" fill="#6B7280" textAnchor="end">
+            {Number.isInteger(v) ? v : v.toFixed(1)}
+          </text>
+        </g>
+      ))}
+      <path d={path} fill="none" stroke="#0B6E76" strokeWidth={1.75} />
+      {pts.map((p, i) => {
+        const abnormal = p.s.abnormal_flag && p.s.abnormal_flag !== 'N'
+        return (
+          <g key={i}>
+            <circle cx={p.x} cy={p.y} r={3} fill={abnormal ? '#DC2626' : '#0B6E76'} />
+            <title>{`${new Date(p.s.collected_at).toLocaleDateString('en-NZ')}: ${p.s.value}${unit ? ' ' + unit : ''}${abnormal ? ' (' + p.s.abnormal_flag + ')' : ''}`}</title>
+          </g>
+        )
+      })}
+      <text x={L} y={H - 4} fontSize="9" fill="#6B7280">
+        {new Date(tMin).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: '2-digit' })}
+      </text>
+      <text x={W - R} y={H - 4} fontSize="9" fill="#6B7280" textAnchor="end">
+        {new Date(tMax).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: '2-digit' })}
+      </text>
+      {unit && <text x={L - 38} y={T + 6} fontSize="9" fill="#9CA3AF" transform={`rotate(-90 ${L - 38} ${T + 6})`}>{unit}</text>}
+    </svg>
+  )
+}
+
+// Labs flowsheet: rows=test name, columns=collection dates (newest left).
+// Each cell shows the value with abnormal highlight; the right-most column
+// is an inline sparkline. Clicking a row expands a full trend chart below.
+// Numbers are coerced from string result_value; non-numeric tests (e.g.
+// culture results) are still shown but the sparkline falls back to "—".
+function LabsFlowsheet({ results }) {
+  const [expanded, setExpanded] = useState(null)
+  if (!results || results.length === 0) {
+    return (
+      <div style={{ background: 'white', border: '1px solid #E2E8F0', borderRadius: 8, padding: '2rem', textAlign: 'center', color: '#9CA3AF', fontSize: '.875rem' }}>
+        No lab results on file. Results auto-file from Medical Objects HL7 as inbound ORU messages.
+      </div>
+    )
+  }
+  // Group by test name. Also parse reference range "3.5-5.1" → {low, high}.
+  const byTest = new Map()
+  for (const r of results) {
+    const key = r.test_name
+    if (!byTest.has(key)) byTest.set(key, [])
+    byTest.get(key).push(r)
+  }
+  // Sort each group by collected_at desc.
+  for (const arr of byTest.values()) {
+    arr.sort((a, b) => new Date(b.collected_at) - new Date(a.collected_at))
+  }
+  // Collect unique dates (desc) across all tests, cap at 8 columns for
+  // horizontal fit — older dates reachable via click-to-expand trend.
+  const allDates = Array.from(new Set(results.map(r => r.collected_at))).sort((a, b) => new Date(b) - new Date(a)).slice(0, 8)
+  const parseRange = (s) => {
+    if (!s) return { low: null, high: null }
+    const m = String(s).match(/^\s*([\d.]+)\s*[-–]\s*([\d.]+)/)
+    if (!m) return { low: null, high: null }
+    return { low: parseFloat(m[1]), high: parseFloat(m[2]) }
+  }
+  const sortedTests = Array.from(byTest.keys()).sort()
+  return (
+    <div style={{ background: 'white', border: '1px solid #E2E8F0', borderRadius: 8, overflow: 'hidden' }}>
+      <div style={{ overflowX: 'auto' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '.75rem' }}>
+          <thead>
+            <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E2E8F0' }}>
+              <th style={{ textAlign: 'left', padding: '.5rem .75rem', fontWeight: 700, color: '#374151', minWidth: 160, position: 'sticky', left: 0, background: '#F8FAFC' }}>Test</th>
+              {allDates.map(d => (
+                <th key={d} style={{ textAlign: 'right', padding: '.5rem .5rem', fontWeight: 700, color: '#6B7280', minWidth: 72, whiteSpace: 'nowrap' }}>
+                  {new Date(d).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short' })}
+                  <div style={{ fontSize: '.625rem', color: '#9CA3AF', fontWeight: 500 }}>
+                    {new Date(d).getFullYear()}
+                  </div>
+                </th>
+              ))}
+              <th style={{ textAlign: 'left', padding: '.5rem .75rem', fontWeight: 700, color: '#6B7280', minWidth: 120 }}>Trend</th>
+            </tr>
+          </thead>
+          <tbody>
+            {sortedTests.map(test => {
+              const rows = byTest.get(test)
+              const firstRow = rows[0]
+              const unit = firstRow.result_unit
+              const range = parseRange(firstRow.reference_range)
+              // Build value lookup by date for row cells
+              const byDate = new Map(rows.map(r => [r.collected_at, r]))
+              // Trend series (all points, oldest first, numeric only)
+              const sparkSeries = [...rows].reverse().filter(r => Number.isFinite(parseFloat(r.result_value))).map(r => parseFloat(r.result_value))
+              const lastRow = rows[0]
+              const lastAbnormal = lastRow.abnormal_flag && lastRow.abnormal_flag !== 'N'
+              const isOpen = expanded === test
+              return (
+                <React.Fragment key={test}>
+                  <tr onClick={() => setExpanded(isOpen ? null : test)}
+                    style={{ borderBottom: '1px solid #F1F5F9', cursor: 'pointer', background: isOpen ? '#F8FAFC' : 'white' }}>
+                    <td style={{ padding: '.5rem .75rem', fontWeight: 600, color: NAVY, position: 'sticky', left: 0, background: isOpen ? '#F8FAFC' : 'white' }}>
+                      {test}
+                      {unit && <span style={{ color: '#9CA3AF', fontWeight: 400, fontSize: '.6875rem' }}> ({unit})</span>}
+                      {range.low != null && <div style={{ fontSize: '.625rem', color: '#9CA3AF', fontWeight: 400 }}>Ref {range.low}-{range.high}</div>}
+                    </td>
+                    {allDates.map(d => {
+                      const r = byDate.get(d)
+                      if (!r) return <td key={d} style={{ textAlign: 'right', padding: '.5rem .5rem', color: '#D1D5DB' }}>—</td>
+                      const abnormal = r.abnormal_flag && r.abnormal_flag !== 'N'
+                      return (
+                        <td key={d} style={{ textAlign: 'right', padding: '.5rem .5rem', fontWeight: abnormal ? 700 : 500, color: abnormal ? '#DC2626' : NAVY, whiteSpace: 'nowrap' }}>
+                          {r.result_value}
+                          {abnormal && <span style={{ fontSize: '.625rem', marginLeft: 3 }}>{r.abnormal_flag}</span>}
+                        </td>
+                      )
+                    })}
+                    <td style={{ padding: '.25rem .75rem' }}>
+                      <Sparkline values={sparkSeries} refLow={range.low} refHigh={range.high} abnormalLast={lastAbnormal} />
+                    </td>
+                  </tr>
+                  {isOpen && (
+                    <tr>
+                      <td colSpan={allDates.length + 2} style={{ background: '#F8FAFC', padding: '.75rem 1rem', borderBottom: '1px solid #E2E8F0' }}>
+                        <div style={{ fontSize: '.75rem', color: '#6B7280', marginBottom: 6 }}>
+                          <strong style={{ color: NAVY }}>{test}</strong> over time{unit ? ` (${unit})` : ''}{range.low != null ? ` · ref ${range.low}-${range.high}` : ''}
+                        </div>
+                        <TrendChart
+                          series={[...rows].reverse().filter(r => Number.isFinite(parseFloat(r.result_value))).map(r => ({
+                            collected_at: r.collected_at,
+                            value: parseFloat(r.result_value),
+                            abnormal_flag: r.abnormal_flag,
+                          }))}
+                          unit={unit}
+                          refLow={range.low}
+                          refHigh={range.high}
+                        />
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
 // Imaging & results on file (task #776, task #778 reshape). Lists both
 // radiology_reports (HL7-received via Medical Objects) and admin-uploaded
 // imaging docs from patient_documents WHERE category='imaging'. Includes
@@ -516,6 +764,220 @@ function DocumentsSection({ documents, patientId, onChanged }) {
   )
 }
 
+// Snapshot: Epic-style one-screen summary. Compact cards for active meds,
+// allergies, problem list (medical_history), recent labs (3 latest),
+// recent imaging (3 latest), and the last 3 encounters. Each card is
+// clickable (via onJump) to deep-link into the dedicated tab for detail.
+function SnapshotPanel({ patient, history, imaging, imagingDocs, labResults, onJump, onSave }) {
+  const recentLabs = (() => {
+    if (!labResults || labResults.length === 0) return []
+    // Group by test, take newest per test, then sort by date desc, top 6.
+    const byTest = new Map()
+    for (const r of labResults) {
+      const prev = byTest.get(r.test_name)
+      if (!prev || new Date(r.collected_at) > new Date(prev.collected_at)) byTest.set(r.test_name, r)
+    }
+    return Array.from(byTest.values())
+      .sort((a, b) => new Date(b.collected_at) - new Date(a.collected_at))
+      .slice(0, 6)
+  })()
+  const recentImaging = [...imaging, ...imagingDocs.map(d => ({ id: d.id, received_at: d.created_at, study_type: d.title || d.file_name, _doc: d }))]
+    .sort((a, b) => new Date(b.received_at) - new Date(a.received_at))
+    .slice(0, 4)
+  const recentEncounters = history.slice(0, 3)
+
+  const card = { background: 'white', border: '1px solid #E2E8F0', borderRadius: 8, padding: '.875rem 1rem', marginBottom: '.75rem' }
+  const header = { fontSize: '.75rem', fontWeight: 700, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '.05em', marginBottom: '.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }
+  const jumpLink = { background: 'none', border: 'none', color: TEAL, fontSize: '.6875rem', fontWeight: 600, cursor: 'pointer', fontFamily: FF, textDecoration: 'underline' }
+  const empty = { fontSize: '.75rem', color: '#9CA3AF', fontStyle: 'italic' }
+
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '.75rem' }}>
+      {/* Active medications */}
+      <div style={card}>
+        <div style={header}><span>💊 Current medications</span></div>
+        {patient.current_medications
+          ? <div style={{ fontSize: '.8125rem', color: NAVY, whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>{patient.current_medications}</div>
+          : <div style={empty}>None recorded</div>}
+      </div>
+
+      {/* Problem list / medical history */}
+      <div style={card}>
+        <div style={header}><span>📋 Problem list / history</span></div>
+        {patient.medical_history
+          ? <div style={{ fontSize: '.8125rem', color: NAVY, whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>{patient.medical_history}</div>
+          : <div style={empty}>No history recorded</div>}
+      </div>
+
+      {/* Recent labs */}
+      <div style={card}>
+        <div style={header}>
+          <span>🧪 Recent labs</span>
+          {labResults.length > 0 && <button onClick={() => onJump('labs')} style={jumpLink}>Flowsheet →</button>}
+        </div>
+        {recentLabs.length === 0 ? (
+          <div style={empty}>No results on file</div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            {recentLabs.map(r => {
+              const abnormal = r.abnormal_flag && r.abnormal_flag !== 'N'
+              return (
+                <div key={r.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', fontSize: '.75rem', borderBottom: '1px dotted #F1F5F9', paddingBottom: 3 }}>
+                  <span style={{ color: NAVY, fontWeight: 600 }}>{r.test_name}</span>
+                  <span style={{ color: abnormal ? '#DC2626' : '#374151', fontWeight: abnormal ? 700 : 500 }}>
+                    {r.result_value}{r.result_unit ? ` ${r.result_unit}` : ''}
+                    {abnormal && <span style={{ fontSize: '.625rem', marginLeft: 4 }}>{r.abnormal_flag}</span>}
+                    <span style={{ color: '#9CA3AF', fontWeight: 400, marginLeft: 6, fontSize: '.6875rem' }}>
+                      {new Date(r.collected_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short' })}
+                    </span>
+                  </span>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Recent imaging */}
+      <div style={card}>
+        <div style={header}>
+          <span>🩻 Recent imaging</span>
+          {(imaging.length + imagingDocs.length) > 0 && <button onClick={() => onJump('imaging')} style={jumpLink}>All →</button>}
+        </div>
+        {recentImaging.length === 0 ? (
+          <div style={empty}>No imaging on file</div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            {recentImaging.map(r => (
+              <div key={r.id} style={{ fontSize: '.75rem', borderBottom: '1px dotted #F1F5F9', paddingBottom: 3 }}>
+                <div style={{ color: NAVY, fontWeight: 600 }}>{r.study_type || 'Report'}{r.body_part ? ` · ${r.body_part}` : ''}</div>
+                <div style={{ color: '#9CA3AF', fontSize: '.6875rem' }}>
+                  {new Date(r.received_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' })}
+                  {r.sender_name ? ` · ${r.sender_name}` : ''}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Recent encounters */}
+      <div style={{ ...card, gridColumn: '1 / -1' }}>
+        <div style={header}>
+          <span>📅 Recent encounters</span>
+          {history.length > 0 && <button onClick={() => onJump('encounters')} style={jumpLink}>All {history.length} →</button>}
+        </div>
+        {recentEncounters.length === 0 ? (
+          <div style={empty}>No prior consults</div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '.375rem' }}>
+            {recentEncounters.map(c => (
+              <div key={c.id} style={{ display: 'flex', alignItems: 'baseline', gap: '.75rem', fontSize: '.8125rem', borderBottom: '1px dotted #F1F5F9', paddingBottom: '.375rem' }}>
+                <span style={{ color: '#9CA3AF', fontSize: '.6875rem', minWidth: 90, whiteSpace: 'nowrap' }}>
+                  {new Date(c.created_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' })}
+                </span>
+                <span style={{ color: NAVY, flex: 1, minWidth: 0 }}>
+                  {c.chief_complaint || <em style={{ color: '#9CA3AF' }}>(no chief complaint)</em>}
+                </span>
+                <span style={{ color: '#6B7280', fontSize: '.6875rem' }}>
+                  {c.provider_display_name || ''}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// Encounters: full consult history with expandable notes. Extracted from
+// the old inline block so it only renders on the Encounters tab.
+function EncountersPanel({ history, expandedId, setExpandedId, onTaskFromConsult }) {
+  if (history.length === 0) return (
+    <div style={{ background: 'white', border: '1px solid #E2E8F0', borderRadius: 8, padding: '2rem', textAlign: 'center', color: '#9CA3AF', fontSize: '.875rem' }}>
+      No consults on file for this patient.
+    </div>
+  )
+  return (
+    <div style={{ background: 'white', borderRadius: 12, border: '1px solid #E2E8F0', padding: '1.25rem' }}>
+      <div style={{ fontWeight: 700, color: NAVY, fontSize: '.9375rem', marginBottom: '1rem' }}>
+        Consultation history ({history.length})
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '.5rem' }}>
+        {history.map(c => (
+          <div key={c.id} style={{ background: '#F8FAFC', borderRadius: 8, border: '1px solid #E2E8F0', overflow: 'hidden' }}>
+            <button onClick={() => setExpandedId(expandedId === c.id ? null : c.id)}
+              style={{ width: '100%', background: 'none', border: 'none', padding: '.75rem 1rem', cursor: 'pointer', textAlign: 'left', fontFamily: FF }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '.75rem', marginBottom: '.5rem' }}>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontSize: '.875rem', fontWeight: 600, color: NAVY, marginBottom: 2 }}>{c.chief_complaint || <span style={{ fontStyle: 'italic', color: '#9CA3AF' }}>No chief complaint captured</span>}</div>
+                  <div style={{ fontSize: '.75rem', color: '#6B7280' }}>
+                    {new Date(c.created_at).toLocaleString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })}
+                    {c.provider_display_name ? ` · ${c.provider_display_name}` : ''}
+                    {c.acc_read_code ? ` · ${c.acc_read_code}` : ''}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  {c.prescription_issued && <Badge color={TEAL} bg="#EFF9F9">Rx</Badge>}
+                  {c.referral_issued && <Badge color="#7C3AED" bg="#F5F3FF">Ref</Badge>}
+                  {c.gp_letter_sent_at && <Badge color="#065F46" bg="#D1FAE5">GP letter</Badge>}
+                </div>
+                <span style={{ color: '#9CA3AF', fontSize: '.75rem' }}>{expandedId === c.id ? '▲' : '▼'}</span>
+              </div>
+              <JourneyTimeline consult={c} />
+            </button>
+            <div style={{ padding: '0 1rem .75rem', display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                onClick={(e) => { e.stopPropagation(); onTaskFromConsult(c.id) }}
+                style={{ background: 'none', border: `1px solid ${TEAL}`, color: TEAL, borderRadius: 6, padding: '4px 10px', fontSize: '.75rem', fontWeight: 700, cursor: 'pointer', fontFamily: FF }}>
+                ➕ Task from this consult
+              </button>
+            </div>
+            {expandedId === c.id && c.notes_final && (() => {
+              let parsed = null
+              try { parsed = JSON.parse(c.notes_final) } catch {}
+              const noteText = parsed?.noteText || (typeof c.notes_final === 'string' && !c.notes_final.startsWith('{') ? c.notes_final : null)
+              const actions = Array.isArray(parsed?.actions) ? parsed.actions : []
+              const safety = parsed?.safetyNet?.text || null
+              return (
+                <div style={{ padding: '0 1rem 1rem', borderTop: '1px solid #E2E8F0' }}>
+                  <div style={{ fontSize: '.75rem', fontWeight: 700, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '.04em', margin: '.5rem 0 .25rem' }}>Finalised notes</div>
+                  {noteText ? (
+                    <div style={{ fontSize: '.875rem', color: '#374151', lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>{noteText}</div>
+                  ) : (
+                    <div style={{ fontSize: '.8125rem', color: '#9CA3AF', fontStyle: 'italic' }}>No narrative — see actions below.</div>
+                  )}
+                  {actions.length > 0 && (
+                    <div style={{ marginTop: '.75rem' }}>
+                      <div style={{ fontSize: '.6875rem', fontWeight: 700, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '.04em', marginBottom: '.25rem' }}>Actions</div>
+                      {actions.map((a, i) => (
+                        <div key={i} style={{ fontSize: '.8125rem', color: '#374151', marginBottom: 2 }}>
+                          {a.type === 'prescription'
+                            ? `💊 ${a.drug || 'Rx'}${a.directions ? ' — ' + a.directions : ''}${a.pharmacy ? ' → ' + a.pharmacy : ''}`
+                            : a.type === 'referral'
+                              ? `🩻 ${a.scan_type || a.body_part || 'Referral'}${a.clinic ? ' → ' + a.clinic : ''}`
+                              : `• ${a.type || 'action'}${a.drug ? ': ' + a.drug : ''}`}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {safety && (
+                    <div style={{ marginTop: '.75rem', padding: '.5rem .75rem', background: '#FFFBEB', borderRadius: 6, borderLeft: '3px solid #F59E0B' }}>
+                      <div style={{ fontSize: '.6875rem', fontWeight: 700, color: '#92400E', textTransform: 'uppercase', letterSpacing: '.04em', marginBottom: '.25rem' }}>Safety-netting</div>
+                      <div style={{ fontSize: '.8125rem', color: '#78350F', whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>{safety}</div>
+                    </div>
+                  )}
+                </div>
+              )
+            })()}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function PatientProfile({ patientId, onClose, onMerge }) {
   const [patient, setPatient]   = useState(null)
   const [history, setHistory]   = useState([])
@@ -528,6 +990,8 @@ function PatientProfile({ patientId, onClose, onMerge }) {
   const [taskParentId, setTaskParentId]   = useState(null)  // null = admin picks; set = pre-filled from a consult row
   const [taskFlash, setTaskFlash]         = useState(null)
   const [sendBackOpen, setSendBackOpen]   = useState(false)
+  // Epic-style chart section navigation. Snapshot is the default landing.
+  const [activeTab, setActiveTab] = useState('snapshot')
   // Break-glass gate (task #777). HDC accountability requires a documented
   // reason when admin opens a patient chart outside a scheduled consult.
   // Cached per-session in sessionStorage so admin isn't re-prompted on
@@ -535,10 +999,12 @@ function PatientProfile({ patientId, onClose, onMerge }) {
   const [bgGranted, setBgGranted] = useState(() => {
     try { return !!sessionStorage.getItem(`tere_admin_bg_${patientId}`) } catch { return false }
   })
-  // Imaging + documents loaded independently so they refresh after
-  // Mark Notified / upload actions without reloading the whole chart.
+  // Imaging + documents + lab results loaded independently so panels
+  // refresh after Mark Notified / upload actions without reloading
+  // the whole chart.
   const [imaging, setImaging]   = useState([])
   const [documents, setDocuments] = useState([])
+  const [labResults, setLabResults] = useState([])
 
   const loadImaging = useCallback(async () => {
     try {
@@ -554,6 +1020,14 @@ function PatientProfile({ patientId, onClose, onMerge }) {
       const d = await r.json()
       setDocuments(Array.isArray(d.documents) ? d.documents : [])
     } catch { setDocuments([]) }
+  }, [patientId])
+
+  const loadLabs = useCallback(async () => {
+    try {
+      const r = await apiFetch(`/api/lab-results?patient_id=${encodeURIComponent(patientId)}`)
+      const d = await r.json()
+      setLabResults(Array.isArray(d.results) ? d.results : [])
+    } catch { setLabResults([]) }
   }, [patientId])
 
   useEffect(() => {
@@ -574,7 +1048,8 @@ function PatientProfile({ patientId, onClose, onMerge }) {
     load()
     loadImaging()
     loadDocuments()
-  }, [patientId, bgGranted, loadImaging, loadDocuments])
+    loadLabs()
+  }, [patientId, bgGranted, loadImaging, loadDocuments, loadLabs])
 
   async function save(field, value) {
     await updatePatient(patientId, { [field]: value })
@@ -709,6 +1184,59 @@ function PatientProfile({ patientId, onClose, onMerge }) {
         </div>
       )}
 
+      <ChartSectionTabs
+        active={activeTab}
+        onChange={setActiveTab}
+        counts={{
+          labs: new Set(labResults.map(r => r.test_name)).size,
+          imaging: imaging.length + documents.filter(d => d.category === 'imaging').length,
+          encounters: history.length,
+          documents: documents.filter(d => d.category !== 'imaging').length,
+        }}
+      />
+
+      {activeTab === 'snapshot' && (
+        <SnapshotPanel
+          patient={patient}
+          history={history}
+          imaging={imaging}
+          imagingDocs={documents.filter(d => d.category === 'imaging')}
+          labResults={labResults}
+          onJump={setActiveTab}
+          onSave={save}
+        />
+      )}
+
+      {activeTab === 'labs' && <LabsFlowsheet results={labResults} />}
+
+      {activeTab === 'imaging' && (
+        <ImagingSection
+          reports={imaging}
+          imagingDocs={documents.filter(d => d.category === 'imaging')}
+          patientId={patientId}
+          onReportsChanged={loadImaging}
+          onDocsChanged={loadDocuments}
+        />
+      )}
+
+      {activeTab === 'encounters' && (
+        <EncountersPanel
+          history={history}
+          expandedId={expandedId}
+          setExpandedId={setExpandedId}
+          onTaskFromConsult={(cId) => { setTaskParentId(cId); setTaskModalOpen(true) }}
+        />
+      )}
+
+      {activeTab === 'documents' && (
+        <DocumentsSection
+          documents={documents.filter(d => d.category !== 'imaging')}
+          patientId={patientId}
+          onChanged={loadDocuments}
+        />
+      )}
+
+      {activeTab === 'admin' && (
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem' }}>
         {/* Left column */}
         <div>
@@ -755,25 +1283,14 @@ function PatientProfile({ patientId, onClose, onMerge }) {
             <div style={{ fontWeight: 700, color: NAVY, fontSize: '.9375rem', marginBottom: '1rem' }}>Medical history</div>
             <EditableField label="" value={patient.medical_history} onSave={v => save('medical_history', v)} />
           </div>
-
-          <ImagingSection
-            reports={imaging}
-            imagingDocs={documents.filter(d => d.category === 'imaging')}
-            patientId={patientId}
-            onReportsChanged={loadImaging}
-            onDocsChanged={loadDocuments}
-          />
-
-          <DocumentsSection
-            documents={documents.filter(d => d.category !== 'imaging')}
-            patientId={patientId}
-            onChanged={loadDocuments}
-          />
         </div>
       </div>
+      )}
 
-      {/* Past consultations */}
-      {history.length > 0 && (
+      {/* Past consultations — rendered inside Encounters tab via
+          EncountersPanel; kept here only as legacy scaffolding to mark
+          where the old inline block used to live. */}
+      {false && history.length > 0 && (
         <div style={{ background: 'white', borderRadius: 12, border: '1px solid #E2E8F0', padding: '1.25rem', marginBottom: '1rem' }}>
           <div style={{ fontWeight: 700, color: NAVY, fontSize: '.9375rem', marginBottom: '1rem' }}>
             Consultation history ({history.length})
@@ -863,7 +1380,8 @@ function PatientProfile({ patientId, onClose, onMerge }) {
         </div>
       )}
 
-      {/* Merge duplicates */}
+      {/* Merge duplicates — admin tab only. */}
+      {activeTab === 'admin' && (
       <div style={{ background: '#FFFBEB', borderRadius: 12, border: '1px solid #FDE68A', padding: '1.25rem', marginBottom: '1rem' }}>
         <div style={{ fontWeight: 700, color: '#92400E', fontSize: '.9375rem', marginBottom: '.5rem' }}>Merge duplicate records</div>
         <div style={{ fontSize: '.8125rem', color: '#78350F', marginBottom: '.75rem' }}>
@@ -891,6 +1409,7 @@ function PatientProfile({ patientId, onClose, onMerge }) {
           </div>
         )}
       </div>
+      )}
 
       {taskModalOpen && (
         <CreateProviderTaskModal
