@@ -2765,6 +2765,12 @@ export default function ClinicianPatient() {
                           REVIEWED
                         </span>
                       )}
+                      {r.patient_notified_at && (
+                        <span title={`Notified ${new Date(r.patient_notified_at).toLocaleString('en-NZ')}${r.patient_notified_method ? ` via ${r.patient_notified_method.replace('_', ' ')}` : ''}`}
+                          style={{ background: '#E0F2FE', color: '#075985', fontSize: '.625rem', fontWeight: 700, padding: '2px 8px', borderRadius: 99 }}>
+                          ✓ NOTIFIED
+                        </span>
+                      )}
                       <span style={{ color: '#9CA3AF', fontSize: '.8125rem' }}>→</span>
                     </div>
                   </button>

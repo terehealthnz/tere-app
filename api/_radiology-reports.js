@@ -9,7 +9,14 @@
 //
 // PATCH /api/radiology-reports              → update matching / workflow
 //   Body: { id, patient_id?, referral_id?, consultation_id?,
-//           provider_notes?, action?: 'mark_reviewed'|'archive' }
+//           provider_notes?,
+//           action?: 'mark_reviewed'|'archive'|'mark_patient_notified',
+//           notification_method?: 'phone'|'sms'|'email'|'in_person'|'portal'|'other',
+//           notification_notes?: string }
+//
+// mark_patient_notified stamps patient_notified_at = now(),
+// patient_notified_by = actor, patient_notified_method, patient_notification_notes.
+// Closed-loop evidence for HDC/ACC/peer-review.
 
 import { createClient } from '@supabase/supabase-js'
 import { resolveDataMode } from './_provider-access-gate.js'
@@ -103,7 +110,7 @@ export default async function handler(req, res) {
   }
 
   if (req.method === 'PATCH') {
-    const { id, patient_id, referral_id, consultation_id, provider_notes, action } = req.body || {}
+    const { id, patient_id, referral_id, consultation_id, provider_notes, action, notification_method, notification_notes } = req.body || {}
     if (!id) return res.status(400).json({ error: 'id required' })
     if (!providerId) return res.status(401).json({ error: 'Provider auth required' })
 
@@ -125,6 +132,16 @@ export default async function handler(req, res) {
     }
     if (action === 'archive') {
       patch.status = 'archived'
+    }
+    if (action === 'mark_patient_notified') {
+      const allowedMethods = ['phone','sms','email','in_person','portal','other']
+      if (!notification_method || !allowedMethods.includes(notification_method)) {
+        return res.status(400).json({ error: `notification_method required (one of: ${allowedMethods.join(', ')})` })
+      }
+      patch.patient_notified_at = new Date().toISOString()
+      patch.patient_notified_by = providerId
+      patch.patient_notified_method = notification_method
+      if (notification_notes !== undefined) patch.patient_notification_notes = notification_notes
     }
 
     const { data, error } = await supabase

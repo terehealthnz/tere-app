@@ -60,6 +60,10 @@ function Detail({ id, onChanged }) {
   const [notes, setNotes] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  // Patient-notified capture (separate state so it does not collide with the
+  // match/review form above).
+  const [notifyMethod, setNotifyMethod] = useState('phone')
+  const [notifyNotes, setNotifyNotes] = useState('')
 
   useEffect(() => {
     let cancelled = false
@@ -72,6 +76,7 @@ function Detail({ id, onChanged }) {
         setState({ loading: false, report: d.report, pdfUrl: d.pdf_url })
         setPatientId(d.report?.patient_id || '')
         setNotes(d.report?.provider_notes || '')
+        setNotifyNotes('')
       })
       .catch(() => { if (!cancelled) setState({ loading: false, error: 'Failed to load' }) })
     return () => { cancelled = true }
@@ -80,20 +85,28 @@ function Detail({ id, onChanged }) {
   async function save(action) {
     setSaving(true); setError('')
     try {
+      const body = {
+        id,
+        patient_id: patientId.trim() || null,
+        provider_notes: notes,
+        action,
+      }
+      // mark_patient_notified carries method + notes instead of touching
+      // the match/review state above.
+      if (action === 'mark_patient_notified') {
+        body.notification_method = notifyMethod
+        body.notification_notes = notifyNotes || null
+      }
       const res = await apiFetch('/api/radiology-reports', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id,
-          patient_id: patientId.trim() || null,
-          provider_notes: notes,
-          action,
-        }),
+        body: JSON.stringify(body),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) { setError(data.error || 'Save failed'); setSaving(false); return }
       onChanged?.()
       setState(s => ({ ...s, report: data.report }))
+      if (action === 'mark_patient_notified') setNotifyNotes('')
     } catch {
       setError('Connection error')
     }
@@ -181,6 +194,52 @@ function Detail({ id, onChanged }) {
             Archive
           </button>
         </div>
+      </div>
+
+      {/* Patient-notified capture. Closed-loop evidence for HDC/ACC/peer
+          review. Only meaningful once the report is matched to a patient. */}
+      <div style={{ background: 'white', border: '1px solid #E2E8F0', borderRadius: 12, padding: '1.25rem', marginTop: '1rem' }}>
+        <div style={{ fontWeight: 700, color: NAVY, fontSize: '.9375rem', marginBottom: '.5rem' }}>
+          Patient notification
+        </div>
+        {r.patient_notified_at ? (
+          <div style={{ background: '#F0FDF4', border: '1px solid #BBF7D0', borderRadius: 10, padding: '.75rem 1rem', fontSize: '.8125rem', color: '#065F46' }}>
+            <div style={{ fontWeight: 700, marginBottom: 2 }}>
+              ✓ Patient notified on {new Date(r.patient_notified_at).toLocaleString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+              {r.patient_notified_method ? ` · via ${r.patient_notified_method.replace('_', ' ')}` : ''}
+            </div>
+            {r.patient_notification_notes && (
+              <div style={{ marginTop: 4, color: '#374151' }}>
+                <strong>Notes:</strong> {r.patient_notification_notes}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div>
+            <div style={{ fontSize: '.75rem', color: '#6B7280', marginBottom: '.5rem' }}>
+              Record when and how the patient was notified of this result. Required before HDC/peer review can close the loop.
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '180px 1fr', gap: '.5rem', marginBottom: '.5rem', alignItems: 'start' }}>
+              <select value={notifyMethod} onChange={e => setNotifyMethod(e.target.value)}
+                style={{ padding: '9px 11px', border: '1px solid #D1D5DB', borderRadius: 8, fontSize: '.875rem', fontFamily: 'Plus Jakarta Sans, sans-serif', background: 'white' }}>
+                <option value="phone">Phone call</option>
+                <option value="sms">SMS</option>
+                <option value="email">Email</option>
+                <option value="in_person">In person</option>
+                <option value="portal">Patient portal</option>
+                <option value="other">Other</option>
+              </select>
+              <input type="text" value={notifyNotes} onChange={e => setNotifyNotes(e.target.value)}
+                placeholder="Optional notes (what was discussed, voicemail left, etc.)"
+                style={{ padding: '9px 11px', border: '1px solid #D1D5DB', borderRadius: 8, fontSize: '.875rem', fontFamily: 'Plus Jakarta Sans, sans-serif', boxSizing: 'border-box' }} />
+            </div>
+            <button onClick={() => save('mark_patient_notified')} disabled={saving || !patientId.trim()}
+              title={!patientId.trim() ? 'Match the report to a patient first' : ''}
+              style={{ background: '#059669', color: 'white', border: 'none', padding: '10px 18px', borderRadius: 8, fontWeight: 700, fontSize: '.875rem', cursor: (saving || !patientId.trim()) ? 'not-allowed' : 'pointer', opacity: (saving || !patientId.trim()) ? .6 : 1 }}>
+              Mark patient notified
+            </button>
+          </div>
+        )}
       </div>
     </div>
   )
