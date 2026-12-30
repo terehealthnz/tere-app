@@ -110,9 +110,16 @@ export default async function handler(req, res) {
   }
 
   if (req.method === 'POST') {
-    const { patientId, title, description, fileName, mimeType, fileBase64, source } = req.body || {}
+    const { patientId, title, description, fileName, mimeType, fileBase64, source, category } = req.body || {}
     const validSource = source && ['provider_upload','patient_upload','video_capture'].includes(source)
       ? source : 'provider_upload'
+    // Category tells the UI which chart section this doc renders under.
+    // DB-level CHECK also enforces this; validate client-side here so a
+    // bad value fails fast instead of producing a 500.
+    const ALLOWED_CATEGORIES = ['imaging','acc_form','lab_report','id_photo','gp_letter','other']
+    if (category && !ALLOWED_CATEGORIES.includes(category)) {
+      return res.status(400).json({ error: `category must be one of: ${ALLOWED_CATEGORIES.join(', ')}` })
+    }
     if (!patientId || !title || !fileBase64 || !fileName) {
       return res.status(400).json({ error: 'patientId, title, fileName, fileBase64 required' })
     }
@@ -164,6 +171,7 @@ export default async function handler(req, res) {
       uploaded_by:       auth.provider?.id || null,
       uploaded_by_name:  auth.provider?.display_name || auth.email || null,
       source:            validSource,
+      category:          category || null,
       is_practice:       practice,
     }).select().single()
     if (error) {

@@ -247,23 +247,135 @@ function EditableField({ label, value, onSave, inputType = 'textarea' }) {
   )
 }
 
-// Imaging & results on file (task #776). Lists radiology_reports for the
-// patient and lets admin mark closed-loop patient notification inline.
-// Radiology PATCH endpoint (mark_patient_notified) shipped 2026-12-29 in
-// commit 4fedb67.
-function ImagingSection({ reports, onChanged }) {
+// Imaging & results on file (task #776, task #778 reshape). Lists both
+// radiology_reports (HL7-received via Medical Objects) and admin-uploaded
+// imaging docs from patient_documents WHERE category='imaging'. Includes
+// inline upload that pre-sets category='imaging' so the doc lands in the
+// right section instead of the generic Documents bin.
+function ImagingSection({ reports, imagingDocs, patientId, onReportsChanged, onDocsChanged }) {
+  const hasContent = reports.length > 0 || imagingDocs.length > 0
   return (
     <div style={{ background: 'white', borderRadius: 12, border: '1px solid #E2E8F0', padding: '1.25rem', marginBottom: '1rem' }}>
-      <div style={{ fontWeight: 700, color: NAVY, fontSize: '.9375rem', marginBottom: '1rem' }}>
-        🩻 Imaging &amp; results on file{reports.length > 0 ? ` (${reports.length})` : ''}
+      <div style={{ fontWeight: 700, color: NAVY, fontSize: '.9375rem', marginBottom: '.75rem' }}>
+        🩻 Imaging &amp; results on file{hasContent ? ` (${reports.length + imagingDocs.length})` : ''}
       </div>
-      {reports.length === 0 ? (
-        <div style={{ fontSize: '.8125rem', color: '#9CA3AF', fontStyle: 'italic' }}>No imaging or results on file.</div>
+      <InlineUpload patientId={patientId} category="imaging"
+        placeholder="e.g. R shoulder US 29 Dec 2026"
+        onUploaded={onDocsChanged} />
+      {!hasContent ? (
+        <div style={{ fontSize: '.8125rem', color: '#9CA3AF', fontStyle: 'italic', marginTop: '.75rem' }}>No imaging or results on file.</div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '.625rem' }}>
-          {reports.map(r => <ImagingRow key={r.id} report={r} onChanged={onChanged} />)}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '.625rem', marginTop: '.75rem' }}>
+          {reports.map(r => <ImagingRow key={r.id} report={r} onChanged={onReportsChanged} />)}
+          {imagingDocs.map(d => <DocumentRow key={d.id} doc={d} onChanged={onDocsChanged} />)}
         </div>
       )}
+    </div>
+  )
+}
+
+// Compact upload widget reused inside category cards. Auto-populates title
+// from filename when picked. Button activates as soon as a file is chosen;
+// title falls back to filename stem if admin leaves it blank.
+function InlineUpload({ patientId, category, placeholder, onUploaded }) {
+  const [title, setTitle] = useState('')
+  const [file, setFile] = useState(null)
+  const [uploading, setUploading] = useState(false)
+  const [err, setErr] = useState('')
+  const inputId = `inline-upload-${category}-${patientId}`
+
+  function pickFile(f) {
+    setFile(f || null)
+    if (f && !title.trim()) {
+      const base = f.name.replace(/\.[^.]+$/, '').replace(/[._-]+/g, ' ').trim()
+      if (base) setTitle(base)
+    }
+  }
+
+  async function upload() {
+    if (!file) { setErr('Pick a file first'); return }
+    const finalTitle = (title.trim() || file.name.replace(/\.[^.]+$/, '') || 'Document').slice(0, 200)
+    setUploading(true); setErr('')
+    try {
+      const buf = await file.arrayBuffer()
+      const b64 = btoa(String.fromCharCode(...new Uint8Array(buf)))
+      const res = await apiFetch('/api/patient-documents', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          patientId, title: finalTitle,
+          fileName: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          fileBase64: b64,
+          category,
+        }),
+      })
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}))
+        throw new Error(d.error || `Upload failed (${res.status})`)
+      }
+      setTitle(''); setFile(null)
+      const input = document.getElementById(inputId)
+      if (input) input.value = ''
+      onUploaded?.()
+    } catch (e) { setErr(e.message || 'Upload failed') }
+    setUploading(false)
+  }
+
+  return (
+    <div style={{ background: '#F8FAFC', border: '1px dashed #CBD5E1', borderRadius: 8, padding: '.625rem .75rem' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <input type="text" value={title} onChange={e => setTitle(e.target.value)}
+          placeholder={placeholder || 'Document title'}
+          style={{ padding: '6px 8px', border: '1px solid #D1D5DB', borderRadius: 6, fontSize: '.8125rem', fontFamily: FF, boxSizing: 'border-box', width: '100%' }} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <input id={inputId} type="file" onChange={e => pickFile(e.target.files?.[0])}
+            accept=".pdf,.jpg,.jpeg,.png,.heic,.webp,.doc,.docx,.txt"
+            style={{ fontSize: '.75rem', fontFamily: FF, flex: 1, minWidth: 0 }} />
+          <button onClick={upload} disabled={uploading || !file}
+            style={{ background: TEAL, color: 'white', border: 'none', padding: '6px 12px', borderRadius: 6, fontWeight: 700, fontSize: '.75rem', cursor: 'pointer', fontFamily: FF, opacity: (uploading || !file) ? .6 : 1 }}>
+            {uploading ? 'Uploading…' : 'Upload'}
+          </button>
+        </div>
+        {err && <div style={{ color: '#991B1B', fontSize: '.6875rem' }}>{err}</div>}
+      </div>
+    </div>
+  )
+}
+
+// Compact row for a patient_documents row inside a category card (imaging,
+// acc_form, etc). Simpler than the generic Documents list — no category
+// context needed since the parent card already tells the admin what
+// section they're in.
+function DocumentRow({ doc: d, onChanged }) {
+  async function del() {
+    if (!window.confirm('Delete this document? This cannot be undone.')) return
+    try {
+      const res = await apiFetch(`/api/patient-documents?id=${encodeURIComponent(d.id)}`, { method: 'DELETE' })
+      if (!res.ok) throw new Error(`Delete failed (${res.status})`)
+      onChanged?.()
+    } catch (e) { alert(e.message || 'Delete failed') }
+  }
+  return (
+    <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8, padding: '.625rem .75rem', display: 'flex', alignItems: 'center', gap: '.5rem' }}>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontSize: '.8125rem', fontWeight: 700, color: NAVY, marginBottom: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          {d.file_url ? (
+            <a href={d.file_url} target="_blank" rel="noreferrer" style={{ color: NAVY, textDecoration: 'none' }}>
+              📎 {d.title || d.file_name}
+            </a>
+          ) : `📎 ${d.title || d.file_name}`}
+        </div>
+        <div style={{ fontSize: '.6875rem', color: '#6B7280' }}>
+          {d.uploaded_by_name ? `${d.uploaded_by_name} · ` : ''}
+          {d.created_at ? new Date(d.created_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' }) : ''}
+          {d.source ? ` · ${d.source.replace('_', ' ')}` : ''}
+        </div>
+      </div>
+      <button onClick={del}
+        style={{ background: 'none', border: 'none', color: '#DC2626', fontSize: '.75rem', fontWeight: 600, cursor: 'pointer', fontFamily: FF }}>
+        Delete
+      </button>
     </div>
   )
 }
@@ -365,113 +477,25 @@ function ImagingRow({ report: r, onChanged }) {
   )
 }
 
-// Documents on file (task #776). Lists patient_documents with upload form.
-// Reuses /api/patient-documents endpoint (POST with base64 body; 20 MB cap).
+// Catch-all Documents card. Shows patient_documents that don't belong in a
+// specific category card (imaging goes under Imaging, ACC forms will go
+// under ACC when that card lands, etc). Also catches legacy rows uploaded
+// before the category column existed (category IS NULL).
+//
+// Parent filters the docs array before passing in, so this component just
+// renders what it's given.
 function DocumentsSection({ documents, patientId, onChanged }) {
-  const [title, setTitle] = useState('')
-  const [file, setFile] = useState(null)
-  const [uploading, setUploading] = useState(false)
-  const [err, setErr] = useState('')
-
-  // Auto-populate title from the filename when a file is picked, only if
-  // the admin hasn't already typed one. Strips extension, replaces
-  // separators with spaces. Admin can still override before upload.
-  function pickFile(f) {
-    setFile(f || null)
-    if (f && !title.trim()) {
-      const base = f.name.replace(/\.[^.]+$/, '').replace(/[._-]+/g, ' ').trim()
-      if (base) setTitle(base)
-    }
-  }
-
-  async function upload() {
-    if (!file) { setErr('Pick a file first'); return }
-    const finalTitle = (title.trim() || file.name.replace(/\.[^.]+$/, '') || 'Document').slice(0, 200)
-    setUploading(true); setErr('')
-    try {
-      const buf = await file.arrayBuffer()
-      const b64 = btoa(String.fromCharCode(...new Uint8Array(buf)))
-      const res = await apiFetch('/api/patient-documents', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          patientId,
-          title: finalTitle,
-          fileName: file.name,
-          mimeType: file.type || 'application/octet-stream',
-          fileBase64: b64,
-        }),
-      })
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}))
-        throw new Error(d.error || `Upload failed (${res.status})`)
-      }
-      setTitle(''); setFile(null)
-      const input = document.getElementById(`pt-doc-file-${patientId}`)
-      if (input) input.value = ''
-      onChanged?.()
-    } catch (e) { setErr(e.message || 'Upload failed') }
-    setUploading(false)
-  }
-
-  async function del(docId) {
-    if (!window.confirm('Delete this document? This cannot be undone.')) return
-    try {
-      const res = await apiFetch(`/api/patient-documents?id=${encodeURIComponent(docId)}`, { method: 'DELETE' })
-      if (!res.ok) throw new Error(`Delete failed (${res.status})`)
-      onChanged?.()
-    } catch (e) { alert(e.message || 'Delete failed') }
-  }
-
   return (
     <div style={{ background: 'white', borderRadius: 12, border: '1px solid #E2E8F0', padding: '1.25rem', marginBottom: '1rem' }}>
-      <div style={{ fontWeight: 700, color: NAVY, fontSize: '.9375rem', marginBottom: '1rem' }}>
-        📎 Documents{documents.length > 0 ? ` (${documents.length})` : ''}
+      <div style={{ fontWeight: 700, color: NAVY, fontSize: '.9375rem', marginBottom: '.75rem' }}>
+        📎 Other documents{documents.length > 0 ? ` (${documents.length})` : ''}
       </div>
-      <div style={{ background: '#F8FAFC', border: '1px dashed #CBD5E1', borderRadius: 8, padding: '.75rem', marginBottom: documents.length > 0 ? '.75rem' : 0 }}>
-        <div style={{ fontSize: '.75rem', color: '#6B7280', marginBottom: '.5rem' }}>
-          Upload a PDF, image, or scan to the patient chart (e.g. external radiology result, lab report, ID photo). 20 MB max.
-        </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <input type="text" value={title} onChange={e => setTitle(e.target.value)}
-            placeholder="Document title (e.g. R shoulder US 29 Dec 2026)"
-            style={{ padding: '7px 9px', border: '1px solid #D1D5DB', borderRadius: 6, fontSize: '.8125rem', fontFamily: FF, boxSizing: 'border-box', width: '100%' }} />
-          <input id={`pt-doc-file-${patientId}`} type="file" onChange={e => pickFile(e.target.files?.[0])}
-            accept=".pdf,.jpg,.jpeg,.png,.heic,.webp,.doc,.docx,.txt"
-            style={{ fontSize: '.75rem', fontFamily: FF }} />
-          <div>
-            <button onClick={upload} disabled={uploading || !file}
-              style={{ background: TEAL, color: 'white', border: 'none', padding: '7px 14px', borderRadius: 6, fontWeight: 700, fontSize: '.8125rem', cursor: 'pointer', fontFamily: FF, opacity: (uploading || !file) ? .6 : 1 }}>
-              {uploading ? 'Uploading…' : 'Upload'}
-            </button>
-          </div>
-          {err && <div style={{ color: '#991B1B', fontSize: '.75rem' }}>{err}</div>}
-        </div>
-      </div>
+      <InlineUpload patientId={patientId} category="other"
+        placeholder="e.g. ID photo, consent form"
+        onUploaded={onChanged} />
       {documents.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '.375rem' }}>
-          {documents.map(d => (
-            <div key={d.id} style={{ display: 'flex', alignItems: 'center', gap: '.5rem', padding: '.5rem .625rem', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 6 }}>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: '.8125rem', fontWeight: 700, color: NAVY, marginBottom: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {d.file_url ? (
-                    <a href={d.file_url} target="_blank" rel="noreferrer" style={{ color: NAVY, textDecoration: 'none' }}>
-                      {d.title || d.file_name}
-                    </a>
-                  ) : (d.title || d.file_name)}
-                </div>
-                <div style={{ fontSize: '.6875rem', color: '#6B7280' }}>
-                  {d.uploaded_by_name ? `${d.uploaded_by_name} · ` : ''}
-                  {d.created_at ? new Date(d.created_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' }) : ''}
-                  {d.source ? ` · ${d.source.replace('_', ' ')}` : ''}
-                </div>
-              </div>
-              <button onClick={() => del(d.id)}
-                style={{ background: 'none', border: 'none', color: '#DC2626', fontSize: '.75rem', fontWeight: 600, cursor: 'pointer', fontFamily: FF }}>
-                Delete
-              </button>
-            </div>
-          ))}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '.375rem', marginTop: '.75rem' }}>
+          {documents.map(d => <DocumentRow key={d.id} doc={d} onChanged={onChanged} />)}
         </div>
       )}
     </div>
@@ -704,9 +728,19 @@ function PatientProfile({ patientId, onClose, onMerge }) {
             <EditableField label="" value={patient.medical_history} onSave={v => save('medical_history', v)} />
           </div>
 
-          <ImagingSection reports={imaging} onChanged={loadImaging} />
+          <ImagingSection
+            reports={imaging}
+            imagingDocs={documents.filter(d => d.category === 'imaging')}
+            patientId={patientId}
+            onReportsChanged={loadImaging}
+            onDocsChanged={loadDocuments}
+          />
 
-          <DocumentsSection documents={documents} patientId={patientId} onChanged={loadDocuments} />
+          <DocumentsSection
+            documents={documents.filter(d => d.category !== 'imaging')}
+            patientId={patientId}
+            onChanged={loadDocuments}
+          />
         </div>
       </div>
 
