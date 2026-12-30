@@ -3056,16 +3056,24 @@ function EditProviderModal({ provider, onClose, onSaved }) {
 // mount and every 30s. Everything else moved to Operations / Finance / Quality
 // / Compliance tabs.
 function OverviewDashboard({ setAdminTab }) {
-  // Seed kpis with zeros instead of null. Previously the render guard was
-  // `if (loading || !kpis)` — which meant the 8s loading cutoff was
-  // defeated when the fetches genuinely never resolved (mobile Safari
-  // connection queue). With zeros, the dashboard renders at 8s even
-  // with no data and the user can interact with the tab switcher to
-  // escape. 2026-12-29 Patrick repeated mobile hang.
-  const [kpis, setKpis]           = React.useState({ revenueToday: 0, queueCount: 0, pendingApprovals: 0, unreadTickets: 0, consultsToday: 0 })
+  // kpis stays null until the critical today-fetches (todayR + capturedR)
+  // succeed. Zero-seeding looked like a quick fix for the mobile stall
+  // case but it introduced a silent-lie failure mode: when the fetches
+  // rejected (timeout / stall), the dashboard rendered $0 and 0 consults
+  // and the provider had no way to tell whether that was true or a
+  // network miss. Patrick 2026-12-30 Maaka Lawson incident. Trade-off
+  // accepted: the sidebar/tabs stay interactive so you can escape to
+  // another tab, but the KPI strip shows a spinner until real numbers
+  // land. If a refresh tick fails, kpis keeps the last-known-good value
+  // rather than overwriting with zeros.
+  const [kpis, setKpis]           = React.useState(null)
   const [alerts, setAlerts]       = React.useState([])
   const [activity, setActivity]   = React.useState([])
   const [loading, setLoading]     = React.useState(true)
+  // Separate loading state for fetch failures: if any of today's queries
+  // timed out, surface that to the UI so the user understands the strip
+  // is stale.
+  const [fetchError, setFetchError] = React.useState(null)
 
   const load = React.useCallback(async () => {
     try {
@@ -3123,6 +3131,22 @@ function OverviewDashboard({ setAdminTab }) {
       // but mid-notes consult showed $0 revenue (Ian 2026-10-25, 4:37 PM).
       const revenueTodayCents = capturedToday.reduce((s, c) => s + (c.payment_amount || 0), 0)
       const adminTickets = tickets.filter(t => !t.routing_status || t.routing_status === 'admin_inbox')
+
+      // Only overwrite kpis if the two financial fetches that drive Revenue
+      // Today + Consults Today actually succeeded. If one (or both) rejected
+      // — mobile stall, 25s timeout, Vercel cold start, whatever — keep the
+      // last-known-good kpis state rather than lying to the provider with
+      // $0. If this is the first load and the fetches failed, kpis stays
+      // null and the loading spinner stays in the KPI strip.
+      const criticalOk = todayR.status === 'fulfilled' && capturedR.status === 'fulfilled'
+      if (!criticalOk) {
+        const failedNames = []
+        if (todayR.status !== 'fulfilled') failedNames.push("today's consults")
+        if (capturedR.status !== 'fulfilled') failedNames.push('revenue')
+        setFetchError(`Couldn't load ${failedNames.join(' + ')}. Will retry in 60 seconds.`)
+        return
+      }
+      setFetchError(null)
 
       setKpis({
         revenueToday:      revenueTodayCents,
@@ -3212,17 +3236,16 @@ function OverviewDashboard({ setAdminTab }) {
 
   React.useEffect(() => {
     load()
-    // Hard spinner cutoff: 8s on mount regardless of pending fetches.
-    // Previously the spinner stayed up until all 10 Promise.allSettled
-    // branches resolved — if one stalled (iOS Safari concurrent-connection
-    // queue, slow DB), the whole Admin page hung forever on mobile.
-    // Now the KPIs/alerts render with whatever landed; stragglers fill
-    // in on the next 60s tick. Patrick 2026-12-29 mobile hang.
-    const cutoff = setTimeout(() => setLoading(false), 8000)
-    // Dropped 30s → 60s. Mobile Safari batches background timers; a 30s
-    // interval piled up visible repaints + network cost for no benefit.
+    // 60s refresh. Previously had an 8s loading-cutoff that force-rendered
+    // a zero-seeded state to escape the mobile-spinner hang — removed
+    // because it caused silent "revenue $0" lies when fetches stalled.
+    // Instead `load()` now sets fetchError when the critical today-fetches
+    // reject, which the render surfaces as a visible banner instead of
+    // a fake zero. If the data genuinely never arrives, the spinner
+    // persists — accurate, if frustrating, which is the right trade-off
+    // for a financial dashboard.
     const iv = setInterval(load, 60_000)
-    return () => { clearInterval(iv); clearTimeout(cutoff) }
+    return () => clearInterval(iv)
   }, [load])
 
   const NAVY = '#0D2B45'
@@ -3236,8 +3259,21 @@ function OverviewDashboard({ setAdminTab }) {
     </div>
   )
 
-  if (loading) {
-    return <div style={{ background:'white', borderRadius:12, padding:'3rem', textAlign:'center', color:'#9CA3AF', border:'1px solid #E2E8F0' }}><div className="spinner" style={{ margin:'0 auto 1rem' }} />Loading dashboard…</div>
+  if (loading || !kpis) {
+    return (
+      <div style={{ background:'white', borderRadius:12, padding:'3rem', textAlign:'center', color:'#9CA3AF', border:'1px solid #E2E8F0' }}>
+        <div className="spinner" style={{ margin:'0 auto 1rem' }} />
+        {fetchError ? (
+          <div style={{ color:'#DC2626', fontSize:'.875rem', marginBottom:4 }}>{fetchError}</div>
+        ) : (
+          <div>Loading dashboard…</div>
+        )}
+        <button onClick={() => { setFetchError(null); setLoading(true); load() }}
+          style={{ marginTop:12, background:'#F0F9FA', border:'none', color:'#0B6E76', padding:'6px 14px', borderRadius:6, fontWeight:600, fontSize:'.8125rem', cursor:'pointer' }}>
+          Retry now
+        </button>
+      </div>
+    )
   }
 
   return (
