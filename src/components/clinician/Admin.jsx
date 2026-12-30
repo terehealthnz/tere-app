@@ -3056,7 +3056,13 @@ function EditProviderModal({ provider, onClose, onSaved }) {
 // mount and every 30s. Everything else moved to Operations / Finance / Quality
 // / Compliance tabs.
 function OverviewDashboard({ setAdminTab }) {
-  const [kpis, setKpis]           = React.useState(null)
+  // Seed kpis with zeros instead of null. Previously the render guard was
+  // `if (loading || !kpis)` — which meant the 8s loading cutoff was
+  // defeated when the fetches genuinely never resolved (mobile Safari
+  // connection queue). With zeros, the dashboard renders at 8s even
+  // with no data and the user can interact with the tab switcher to
+  // escape. 2026-12-29 Patrick repeated mobile hang.
+  const [kpis, setKpis]           = React.useState({ revenueToday: 0, queueCount: 0, pendingApprovals: 0, unreadTickets: 0, consultsToday: 0 })
   const [alerts, setAlerts]       = React.useState([])
   const [activity, setActivity]   = React.useState([])
   const [loading, setLoading]     = React.useState(true)
@@ -3212,7 +3218,7 @@ function OverviewDashboard({ setAdminTab }) {
     </div>
   )
 
-  if (loading || !kpis) {
+  if (loading) {
     return <div style={{ background:'white', borderRadius:12, padding:'3rem', textAlign:'center', color:'#9CA3AF', border:'1px solid #E2E8F0' }}><div className="spinner" style={{ margin:'0 auto 1rem' }} />Loading dashboard…</div>
   }
 
