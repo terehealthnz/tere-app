@@ -3188,8 +3188,17 @@ function OverviewDashboard({ setAdminTab }) {
 
   React.useEffect(() => {
     load()
-    const iv = setInterval(load, 30000)
-    return () => clearInterval(iv)
+    // Hard spinner cutoff: 8s on mount regardless of pending fetches.
+    // Previously the spinner stayed up until all 10 Promise.allSettled
+    // branches resolved — if one stalled (iOS Safari concurrent-connection
+    // queue, slow DB), the whole Admin page hung forever on mobile.
+    // Now the KPIs/alerts render with whatever landed; stragglers fill
+    // in on the next 60s tick. Patrick 2026-12-29 mobile hang.
+    const cutoff = setTimeout(() => setLoading(false), 8000)
+    // Dropped 30s → 60s. Mobile Safari batches background timers; a 30s
+    // interval piled up visible repaints + network cost for no benefit.
+    const iv = setInterval(load, 60_000)
+    return () => { clearInterval(iv); clearTimeout(cutoff) }
   }, [load])
 
   const NAVY = '#0D2B45'

@@ -72,11 +72,30 @@ export async function apiFetch(path, options = {}) {
     } catch {}
   }
 
+  // Per-request timeout. Previously unbounded — on mobile Safari with a
+  // slow endpoint (or iOS's lower concurrent-connection cap queueing
+  // requests behind a stalled one), an Admin page that fans out 10+
+  // parallel calls on mount would spin forever because Promise.allSettled
+  // only resolves when every member settles. 25s is generous for every
+  // real endpoint we have; override via options.timeoutMs for long-poll
+  // / streaming callers.
+  const timeoutMs = options.timeoutMs ?? 25_000
+  let abortCtrl = null
+  let timer = null
+  if (timeoutMs > 0 && typeof AbortController !== 'undefined' && !options.signal) {
+    abortCtrl = new AbortController()
+    timer = setTimeout(() => abortCtrl.abort(new Error(`Request timeout after ${timeoutMs}ms: ${path}`)), timeoutMs)
+  }
   // Include the HttpOnly session cookie on every /api/ call. Same-origin
   // requests would send cookies by default, but explicit `credentials:
   // include` covers the `fetch(...)` polyfill path and any future PWA
   // context. Cookie-based auth closes Blacklock WEB-0923-0655443636.
-  const res = await fetch(path, { credentials: 'include', ...options, headers })
+  let res
+  try {
+    res = await fetch(path, { credentials: 'include', ...options, headers, signal: abortCtrl?.signal || options.signal })
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 
   // Note (2026-10-01): previously we cleared `tere_auth_reload` on every 2xx
   // so a future expiry could re-trigger reload. That created a reload loop
