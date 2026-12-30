@@ -6917,7 +6917,9 @@ function EmployersPanel({ orgTypeFilter } = {}) {
   // Pre-select the right org_type for the "Add new" form based on which
   // tab the admin is on, so they can't accidentally add an employer to
   // the ARC list or vice versa.
-  const defaultNewOrgType = orgTypeFilter === 'aged_care' ? 'aged_care' : 'employer'
+  const defaultNewOrgType = orgTypeFilter === 'aged_care' ? 'aged_care'
+                          : orgTypeFilter === 'partner_clinic' ? 'partner_clinic'
+                          : 'employer'
   const [newEmp, setNewEmp] = React.useState({ company_name: '', contact_email: '', monthly_rate_per_employee: '', contract_start: '', generateSlug: true, usage_cap_month: '', org_type: defaultNewOrgType })
   const [saving, setSaving] = React.useState(false)
   const [uploadingFor, setUploadingFor] = React.useState(null)
@@ -6952,6 +6954,11 @@ function EmployersPanel({ orgTypeFilter } = {}) {
         is_active: true,
         generateSlug: newEmp.generateSlug,
         org_type: newEmp.org_type || 'employer',
+        // Partner clinics are always facility-billed under MOU (Tere
+        // invoices the clinic monthly, patient is never charged). The
+        // close-gate in _consultations.js reads bill_mode to apply the
+        // no-Windcave clamp.
+        bill_mode: newEmp.org_type === 'partner_clinic' ? 'facility_monthly' : 'patient_direct',
       })
       setNewEmp({ company_name: '', contact_email: '', monthly_rate_per_employee: '', contract_start: '', generateSlug: true, usage_cap_month: '', org_type: 'employer' })
       setShowAdd(false)
@@ -7226,6 +7233,7 @@ function EmployersPanel({ orgTypeFilter } = {}) {
             <select style={{ ...inp, width: '100%' }} value={newEmp.org_type} onChange={e => setNewEmp(n => ({ ...n, org_type: e.target.value }))}>
               <option value="employer">Employer (B2B flat-rate consults for staff)</option>
               <option value="aged_care">Aged residential care / Rest home ($65 eval / $25 ACC, monthly invoice)</option>
+              <option value="partner_clinic">Partner clinic (facility-billed MOU — $65 / $25 ACC, monthly invoice)</option>
             </select>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '.5rem', marginBottom: '.5rem' }}>
@@ -9534,6 +9542,7 @@ function AdminBody() {
             case 'acc':        return <><ReclassificationsPanel /><AccClaimsSection /></>
             case 'employers':  return <EmployersPanel orgTypeFilter="employer" />
             case 'arc':        return <EmployersPanel orgTypeFilter="aged_care" />
+            case 'partner_clinics': return <EmployersPanel orgTypeFilter="partner_clinic" />
             case 'promo_codes': return <PromoCodesPanel />
             case 'support':      return <SupportPanel />
             case 'testimonials': return <TestimonialsPanel />

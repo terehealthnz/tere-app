@@ -100,6 +100,7 @@ const GROUPS = [
     items: [
       { label: 'Practices',         type: 'route', value: '/clinician/admin/practices' },
       { label: 'ARC / Rest homes',  type: 'tab',   value: 'arc' },
+      { label: 'Partner Clinics',   type: 'tab',   value: 'partner_clinics' },
     ],
   },
   {
