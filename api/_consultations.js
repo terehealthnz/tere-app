@@ -1009,14 +1009,28 @@ export default async function handler(req, res) {
         // path. Belt-and-braces against stale clients / tampered patches.
         // ACC consults (resolvedIsAcc===true) stay at the ACC co-pay the
         // provider picked — ACC takes precedence over after-hours.
-        if (!flaggedAcc && preAcc.employer_id && preAcc.created_at) {
+        //
+        // Partner-clinic facility-billed clamp — if the consult belongs
+        // to an employer flagged bill_mode='facility_monthly' (FHW and
+        // similar MOUs where the clinic handles patient-side billing),
+        // force employer_paid=true AND payment_amount=0 so no Windcave
+        // capture ever fires against the patient's card. The monthly
+        // invoice cron reconstructs the agreed rate from fee_tier /
+        // is_acc for the facility bill. Patrick 2026-12-30 FHW MOU:
+        // patients were getting double-billed when a provider's fee
+        // picker overrode the create-time $0 to patient-paid $65 at
+        // sign-off.
+        if (preAcc.employer_id) {
           try {
             const { data: emp } = await supabase
               .from('employers')
-              .select('org_type')
+              .select('org_type, bill_mode')
               .eq('id', preAcc.employer_id)
               .maybeSingle()
-            if (emp?.org_type === 'aged_care') {
+            if (emp?.bill_mode === 'facility_monthly') {
+              patch.employer_paid  = true
+              patch.payment_amount = 0
+            } else if (emp?.org_type === 'aged_care' && !flaggedAcc && preAcc.created_at) {
               const hour = Number(
                 new Intl.DateTimeFormat('en-NZ', {
                   hour: 'numeric', hour12: false, timeZone: 'Pacific/Auckland',
@@ -1028,7 +1042,7 @@ export default async function handler(req, res) {
               }
             }
           } catch (e) {
-            console.error('[consultations] arc-overnight clamp failed (non-fatal):', e)
+            console.error('[consultations] facility billing clamp failed (non-fatal):', e)
           }
         }
       }
