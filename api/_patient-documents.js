@@ -94,15 +94,18 @@ export default async function handler(req, res) {
     // Replace stored public URLs with fresh signed URLs. Bucket is now
     // private (pen test P2 finding) — any leaked historical URL is dead;
     // active viewers get a 15-min link that requires the signature.
+    // Signed-URL generation is parallelised — the sequential version
+    // added N storage round-trips of latency per list call (admin chart
+    // load was 2-5s for a patient with 5+ docs).
     const rows = data || []
-    for (const row of rows) {
+    await Promise.all(rows.map(async (row) => {
       const key = extractStorageKey(row.file_url)
-      if (!key) continue
+      if (!key) return
       try {
         const { data: sig } = await supabase.storage.from(BUCKET).createSignedUrl(key, SIGNED_URL_TTL_SECONDS)
         if (sig?.signedUrl) row.file_url = sig.signedUrl
       } catch { /* leave file_url as-is; may still work if bucket happens to be public */ }
-    }
+    }))
     return res.status(200).json({ documents: rows })
   }
 

@@ -373,9 +373,20 @@ function DocumentsSection({ documents, patientId, onChanged }) {
   const [uploading, setUploading] = useState(false)
   const [err, setErr] = useState('')
 
+  // Auto-populate title from the filename when a file is picked, only if
+  // the admin hasn't already typed one. Strips extension, replaces
+  // separators with spaces. Admin can still override before upload.
+  function pickFile(f) {
+    setFile(f || null)
+    if (f && !title.trim()) {
+      const base = f.name.replace(/\.[^.]+$/, '').replace(/[._-]+/g, ' ').trim()
+      if (base) setTitle(base)
+    }
+  }
+
   async function upload() {
     if (!file) { setErr('Pick a file first'); return }
-    if (!title.trim()) { setErr('Give the document a title'); return }
+    const finalTitle = (title.trim() || file.name.replace(/\.[^.]+$/, '') || 'Document').slice(0, 200)
     setUploading(true); setErr('')
     try {
       const buf = await file.arrayBuffer()
@@ -385,7 +396,7 @@ function DocumentsSection({ documents, patientId, onChanged }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           patientId,
-          title: title.trim(),
+          title: finalTitle,
           fileName: file.name,
           mimeType: file.type || 'application/octet-stream',
           fileBase64: b64,
@@ -425,12 +436,12 @@ function DocumentsSection({ documents, patientId, onChanged }) {
           <input type="text" value={title} onChange={e => setTitle(e.target.value)}
             placeholder="Document title (e.g. R shoulder US 29 Dec 2026)"
             style={{ padding: '7px 9px', border: '1px solid #D1D5DB', borderRadius: 6, fontSize: '.8125rem', fontFamily: FF, boxSizing: 'border-box', width: '100%' }} />
-          <input id={`pt-doc-file-${patientId}`} type="file" onChange={e => setFile(e.target.files?.[0] || null)}
+          <input id={`pt-doc-file-${patientId}`} type="file" onChange={e => pickFile(e.target.files?.[0])}
             accept=".pdf,.jpg,.jpeg,.png,.heic,.webp,.doc,.docx,.txt"
             style={{ fontSize: '.75rem', fontFamily: FF }} />
           <div>
-            <button onClick={upload} disabled={uploading || !file || !title.trim()}
-              style={{ background: TEAL, color: 'white', border: 'none', padding: '7px 14px', borderRadius: 6, fontWeight: 700, fontSize: '.8125rem', cursor: 'pointer', fontFamily: FF, opacity: (uploading || !file || !title.trim()) ? .6 : 1 }}>
+            <button onClick={upload} disabled={uploading || !file}
+              style={{ background: TEAL, color: 'white', border: 'none', padding: '7px 14px', borderRadius: 6, fontWeight: 700, fontSize: '.8125rem', cursor: 'pointer', fontFamily: FF, opacity: (uploading || !file) ? .6 : 1 }}>
               {uploading ? 'Uploading…' : 'Upload'}
             </button>
           </div>

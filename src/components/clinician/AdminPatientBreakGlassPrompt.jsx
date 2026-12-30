@@ -34,11 +34,11 @@ export default function AdminPatientBreakGlassPrompt({ patientId, patientName, o
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
 
-  const canSubmit = reason && notes.trim().length >= 20
+  const canSubmit = reason && notes.trim().length > 0
 
   async function submit(e) {
     e?.preventDefault?.()
-    if (!canSubmit) { setErr('A reason plus at least 20 characters of justification are required.'); return }
+    if (!canSubmit) { setErr('Pick a reason and type a brief justification.'); return }
     setBusy(true); setErr(null)
     try {
       const res = await apiFetch('/api/audit-log', {
@@ -90,14 +90,11 @@ export default function AdminPatientBreakGlassPrompt({ patientId, patientName, o
           ))}
         </div>
         <label style={{ fontSize: '.6875rem', color: '#6B7280', fontWeight: 700, textTransform: 'uppercase', display: 'block', marginBottom: 4 }}>
-          Justification <span style={{ color: '#DC2626' }}>(required, 20+ chars)</span>
+          Justification <span style={{ color: '#DC2626' }}>(required)</span>
         </label>
         <textarea value={notes} onChange={e => setNotes(e.target.value)} rows={3}
-          placeholder="Describe why you need to open this chart. Include any reference IDs (ticket, complaint, audit sample)."
-          style={{ width: '100%', boxSizing: 'border-box', padding: '.5rem .75rem', border: '1px solid #E2E8F0', borderRadius: 6, fontFamily: FF, fontSize: '.8125rem', resize: 'vertical', minHeight: 80 }} />
-        <div style={{ fontSize: '.6875rem', color: '#6B7280', marginTop: 4 }}>
-          {notes.trim().length}/20 chars minimum
-        </div>
+          placeholder="Brief context (e.g. 'uploading XR result', 'responding to patient call', ticket or complaint reference)."
+          style={{ width: '100%', boxSizing: 'border-box', padding: '.5rem .75rem', border: '1px solid #E2E8F0', borderRadius: 6, fontFamily: FF, fontSize: '.8125rem', resize: 'vertical', minHeight: 60 }} />
         {err && (
           <div style={{ background: '#FEE2E2', color: '#991B1B', padding: '.5rem .75rem', borderRadius: 6, fontSize: '.75rem', marginTop: '.75rem' }}>{err}</div>
         )}
