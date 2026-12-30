@@ -266,6 +266,7 @@ function EditableField({ label, value, onSave, inputType = 'textarea' }) {
 function ChartSectionTabs({ active, onChange, counts = {} }) {
   const TABS = [
     { id: 'snapshot',   label: 'Snapshot' },
+    { id: 'notes',      label: 'Notes',      count: counts.notes },
     { id: 'labs',       label: 'Labs',       count: counts.labs },
     { id: 'imaging',    label: 'Imaging',    count: counts.imaging },
     { id: 'encounters', label: 'Encounters', count: counts.encounters },
@@ -509,30 +510,131 @@ function LabsFlowsheet({ results }) {
   )
 }
 
-// Imaging & results on file (task #776, task #778 reshape). Lists both
-// radiology_reports (HL7-received via Medical Objects) and admin-uploaded
-// imaging docs from patient_documents WHERE category='imaging'. Includes
-// inline upload that pre-sets category='imaging' so the doc lands in the
-// right section instead of the generic Documents bin.
-function ImagingSection({ reports, imagingDocs, patientId, onReportsChanged, onDocsChanged }) {
-  const hasContent = reports.length > 0 || imagingDocs.length > 0
+// Document / radiology-report preview modal. Replaces the old "open in a
+// new tab" behaviour so admin stays inside the chart instead of losing
+// context to another browser tab. For images (image/*) renders an <img>;
+// for PDFs an <iframe>; everything else shows a download link. Supabase
+// serves our documents bucket private + signed, so the iframe is fine.
+function DocumentPreviewModal({ item, onClose }) {
+  if (!item) return null
+  const url = item.file_url
+  const name = item.title || item.file_name || 'Document'
+  const mime = String(item.mime_type || '').toLowerCase()
+  const looksImage = mime.startsWith('image/') || /\.(jpe?g|png|webp|heic|gif)(\?|$)/i.test(url || '')
+  const looksPdf   = mime === 'application/pdf' || /\.pdf(\?|$)/i.test(url || '')
+  // iOS Safari + Chrome don't render HEIC in <img>. Flag so admin
+  // still sees a usable download link instead of a broken-image icon.
+  const isHeic = /heic|heif/i.test(mime) || /\.heic(\?|$)/i.test(url || '')
+
   return (
-    <div style={{ background: 'white', borderRadius: 12, border: '1px solid #E2E8F0', padding: '1.25rem', marginBottom: '1rem' }}>
-      <div style={{ fontWeight: 700, color: NAVY, fontSize: '.9375rem', marginBottom: '.75rem' }}>
-        🩻 Imaging &amp; results on file{hasContent ? ` (${reports.length + imagingDocs.length})` : ''}
-      </div>
-      <InlineUpload patientId={patientId} category="imaging"
-        placeholder="e.g. R shoulder US 29 Dec 2026"
-        onUploaded={onDocsChanged} />
-      {!hasContent ? (
-        <div style={{ fontSize: '.8125rem', color: '#9CA3AF', fontStyle: 'italic', marginTop: '.75rem' }}>No imaging or results on file.</div>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '.625rem', marginTop: '.75rem' }}>
-          {reports.map(r => <ImagingRow key={r.id} report={r} onChanged={onReportsChanged} />)}
-          {imagingDocs.map(d => <DocumentRow key={d.id} doc={d} onChanged={onDocsChanged} />)}
+    <div onClick={onClose}
+      style={{ position: 'fixed', inset: 0, background: 'rgba(13,43,69,.78)', zIndex: 600, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16, fontFamily: FF }}>
+      <div onClick={e => e.stopPropagation()}
+        style={{ background: 'white', borderRadius: 14, width: '100%', maxWidth: 900, maxHeight: '92vh', display: 'flex', flexDirection: 'column', boxShadow: '0 20px 60px rgba(0,0,0,.35)', overflow: 'hidden' }}>
+        <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #E2E8F0', display: 'flex', alignItems: 'center', gap: '.75rem' }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontWeight: 800, color: NAVY, fontSize: '1rem', marginBottom: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</div>
+            <div style={{ fontSize: '.75rem', color: '#6B7280' }}>
+              {item.uploaded_by_name ? `${item.uploaded_by_name} · ` : ''}
+              {item.created_at ? new Date(item.created_at).toLocaleString('en-NZ') : (item.received_at ? new Date(item.received_at).toLocaleString('en-NZ') : '')}
+              {item.source ? ` · ${String(item.source).replace(/_/g, ' ')}` : ''}
+            </div>
+          </div>
+          {url && (
+            <a href={url} target="_blank" rel="noreferrer"
+              style={{ background: '#F0F9FA', color: TEAL, border: `1px solid ${TEAL}`, borderRadius: 6, padding: '6px 10px', fontSize: '.75rem', fontWeight: 700, textDecoration: 'none' }}>
+              Open in new tab ↗
+            </a>
+          )}
+          <button onClick={onClose}
+            style={{ background: 'none', border: 'none', fontSize: '1.5rem', color: '#6B7280', cursor: 'pointer', lineHeight: 1 }}>×</button>
         </div>
-      )}
+        <div style={{ flex: 1, overflow: 'auto', background: '#F8FAFC', padding: looksImage ? 0 : (looksPdf ? 0 : '1.25rem'), display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          {url && looksImage && !isHeic && (
+            <img src={url} alt={name} style={{ maxWidth: '100%', maxHeight: '82vh', objectFit: 'contain', display: 'block' }} />
+          )}
+          {url && looksPdf && (
+            <iframe src={url} title={name} style={{ width: '100%', height: '82vh', border: 'none', background: 'white' }} />
+          )}
+          {url && !looksImage && !looksPdf && !isHeic && (
+            <div style={{ textAlign: 'center' }}>
+              <div style={{ fontSize: '.875rem', color: '#374151', marginBottom: 12 }}>Preview not available for this file type.</div>
+              <a href={url} target="_blank" rel="noreferrer"
+                style={{ background: TEAL, color: 'white', borderRadius: 6, padding: '8px 14px', fontSize: '.8125rem', fontWeight: 700, textDecoration: 'none' }}>
+                Download / open file
+              </a>
+            </div>
+          )}
+          {isHeic && (
+            <div style={{ textAlign: 'center' }}>
+              <div style={{ fontSize: '.875rem', color: '#374151', marginBottom: 6 }}>HEIC images don&apos;t preview in browsers.</div>
+              <div style={{ fontSize: '.75rem', color: '#6B7280', marginBottom: 12 }}>Open in a new tab to download — macOS Preview / iOS Photos / Windows HEIF extension will show it.</div>
+              {url && (
+                <a href={url} target="_blank" rel="noreferrer"
+                  style={{ background: TEAL, color: 'white', borderRadius: 6, padding: '8px 14px', fontSize: '.8125rem', fontWeight: 700, textDecoration: 'none' }}>
+                  Download HEIC ↗
+                </a>
+              )}
+            </div>
+          )}
+          {!url && (
+            <div style={{ color: '#9CA3AF', fontSize: '.8125rem' }}>No file attached to this record.</div>
+          )}
+        </div>
+      </div>
     </div>
+  )
+}
+
+// Imaging tab split (task #776 / Patrick 2026-12-29). Two cards inside the
+// Imaging tab:
+//   1. Radiology Results — HL7 reports we actually receive today via MO.
+//   2. Imaging — the admin-upload path + the "ERMS integration pending"
+//      placeholder so clinicians know the roadmap.
+// Clicking any row opens DocumentPreviewModal, not a new tab.
+function ImagingSection({ reports, imagingDocs, patientId, onReportsChanged, onDocsChanged }) {
+  const [preview, setPreview] = useState(null)
+  return (
+    <>
+      <DocumentPreviewModal item={preview} onClose={() => setPreview(null)} />
+
+      {/* Radiology results — HL7 via Medical Objects. */}
+      <div style={{ background: 'white', borderRadius: 12, border: '1px solid #E2E8F0', padding: '1.25rem', marginBottom: '1rem' }}>
+        <div style={{ fontWeight: 700, color: NAVY, fontSize: '.9375rem', marginBottom: '.25rem' }}>
+          🩻 Radiology results{reports.length > 0 ? ` (${reports.length})` : ''}
+        </div>
+        <div style={{ fontSize: '.6875rem', color: '#6B7280', marginBottom: '.75rem' }}>
+          Reports received via Medical Objects (HL7).
+        </div>
+        {reports.length === 0 ? (
+          <div style={{ fontSize: '.8125rem', color: '#9CA3AF', fontStyle: 'italic' }}>No HL7 reports on file.</div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '.625rem' }}>
+            {reports.map(r => <ImagingRow key={r.id} report={r} onChanged={onReportsChanged} onOpen={setPreview} />)}
+          </div>
+        )}
+      </div>
+
+      {/* Imaging — admin uploads + ERMS integration placeholder. */}
+      <div style={{ background: 'white', borderRadius: 12, border: '1px solid #E2E8F0', padding: '1.25rem', marginBottom: '1rem' }}>
+        <div style={{ fontWeight: 700, color: NAVY, fontSize: '.9375rem', marginBottom: '.25rem' }}>
+          📸 Imaging{imagingDocs.length > 0 ? ` (${imagingDocs.length})` : ''}
+        </div>
+        <div style={{ background: '#F0F9FA', border: '1px solid #BAE6E8', color: '#0B6E76', borderRadius: 6, padding: '.5rem .75rem', fontSize: '.6875rem', fontWeight: 600, marginBottom: '.75rem' }}>
+          ERMS / RHCNZ image integration coming — manual upload for now.
+        </div>
+        <InlineUpload patientId={patientId} category="imaging"
+          placeholder="e.g. R shoulder US 29 Dec 2026"
+          onUploaded={onDocsChanged} />
+        {imagingDocs.length === 0 ? (
+          <div style={{ fontSize: '.8125rem', color: '#9CA3AF', fontStyle: 'italic', marginTop: '.75rem' }}>No imaging uploads on file.</div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '.625rem', marginTop: '.75rem' }}>
+            {imagingDocs.map(d => <DocumentRow key={d.id} doc={d} onChanged={onDocsChanged} onOpen={setPreview} />)}
+          </div>
+        )}
+      </div>
+    </>
   )
 }
 
@@ -609,8 +711,9 @@ function InlineUpload({ patientId, category, placeholder, onUploaded }) {
 // acc_form, etc). Simpler than the generic Documents list — no category
 // context needed since the parent card already tells the admin what
 // section they're in.
-function DocumentRow({ doc: d, onChanged }) {
-  async function del() {
+function DocumentRow({ doc: d, onChanged, onOpen }) {
+  async function del(e) {
+    e?.stopPropagation?.()
     if (!window.confirm('Delete this document? This cannot be undone.')) return
     try {
       const res = await apiFetch(`/api/patient-documents?id=${encodeURIComponent(d.id)}`, { method: 'DELETE' })
@@ -618,15 +721,13 @@ function DocumentRow({ doc: d, onChanged }) {
       onChanged?.()
     } catch (e) { alert(e.message || 'Delete failed') }
   }
+  const clickable = !!d.file_url && !!onOpen
   return (
-    <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8, padding: '.625rem .75rem', display: 'flex', alignItems: 'center', gap: '.5rem' }}>
+    <div onClick={clickable ? () => onOpen(d) : undefined}
+      style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8, padding: '.625rem .75rem', display: 'flex', alignItems: 'center', gap: '.5rem', cursor: clickable ? 'pointer' : 'default' }}>
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ fontSize: '.8125rem', fontWeight: 700, color: NAVY, marginBottom: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-          {d.file_url ? (
-            <a href={d.file_url} target="_blank" rel="noreferrer" style={{ color: NAVY, textDecoration: 'none' }}>
-              📎 {d.title || d.file_name}
-            </a>
-          ) : `📎 ${d.title || d.file_name}`}
+          📎 {d.title || d.file_name}
         </div>
         <div style={{ fontSize: '.6875rem', color: '#6B7280' }}>
           {d.uploaded_by_name ? `${d.uploaded_by_name} · ` : ''}
@@ -642,7 +743,7 @@ function DocumentRow({ doc: d, onChanged }) {
   )
 }
 
-function ImagingRow({ report: r, onChanged }) {
+function ImagingRow({ report: r, onChanged, onOpen }) {
   const [open, setOpen] = useState(false)
   const [method, setMethod] = useState('phone')
   const [notes, setNotes] = useState('')
@@ -678,8 +779,9 @@ function ImagingRow({ report: r, onChanged }) {
     <div style={{ background: urgent ? '#FEF2F2' : '#F8FAFC', border: `1px solid ${urgent ? '#FECACA' : '#E2E8F0'}`, borderRadius: 8, padding: '.75rem .875rem' }}>
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: '.5rem' }}>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: '.875rem', fontWeight: 700, color: NAVY, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginBottom: 2 }}>
-            <span>{r.study_type || 'Radiology report'}{r.body_part ? ` — ${r.body_part}` : ''}</span>
+          <div onClick={onOpen ? () => onOpen({ title: `${r.study_type || 'Radiology report'}${r.body_part ? ' — ' + r.body_part : ''}`, file_url: r.pdf_url, file_name: r.study_type, mime_type: 'application/pdf', created_at: r.received_at, uploaded_by_name: r.sender_name, source: 'medical_objects' }) : undefined}
+            style={{ fontSize: '.875rem', fontWeight: 700, color: NAVY, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginBottom: 2, cursor: (onOpen && r.pdf_url) ? 'pointer' : 'default' }}>
+            <span style={{ textDecoration: (onOpen && r.pdf_url) ? 'underline' : 'none' }}>{r.study_type || 'Radiology report'}{r.body_part ? ` — ${r.body_part}` : ''}</span>
             {urgent && (
               <span style={{ background: r.urgency === 'critical' ? '#DC2626' : '#F59E0B', color: 'white', fontSize: '.625rem', fontWeight: 700, padding: '1px 6px', borderRadius: 99, textTransform: 'uppercase', letterSpacing: '.03em' }}>
                 {r.urgency}
@@ -739,28 +841,152 @@ function ImagingRow({ report: r, onChanged }) {
   )
 }
 
-// Catch-all Documents card. Shows patient_documents that don't belong in a
-// specific category card (imaging goes under Imaging, ACC forms will go
-// under ACC when that card lands, etc). Also catches legacy rows uploaded
-// before the category column existed (category IS NULL).
-//
-// Parent filters the docs array before passing in, so this component just
-// renders what it's given.
+// Documents tab. Renders two cards:
+//   1. Patient photos — anything with category='patient_photo' OR a
+//      legacy row where mime_type starts with image/ (so HEIC/JPEG/PNG
+//      uploads land here without needing to recategorise old rows).
+//      Thumbnail grid for images that browsers can render (not HEIC).
+//   2. Other documents — everything else that isn't Imaging/ACC/Labs.
+// Both lists open DocumentPreviewModal rather than target=_blank, per
+// Patrick 2026-12-29 feedback (new tabs break chart context).
 function DocumentsSection({ documents, patientId, onChanged }) {
+  const [preview, setPreview] = useState(null)
+
+  const isPhoto = (d) => d.category === 'patient_photo'
+    || (!d.category && /^image\//i.test(String(d.mime_type || '')))
+  const photos = documents.filter(isPhoto)
+  const others = documents.filter(d => !isPhoto(d))
+
   return (
-    <div style={{ background: 'white', borderRadius: 12, border: '1px solid #E2E8F0', padding: '1.25rem', marginBottom: '1rem' }}>
-      <div style={{ fontWeight: 700, color: NAVY, fontSize: '.9375rem', marginBottom: '.75rem' }}>
-        📎 Other documents{documents.length > 0 ? ` (${documents.length})` : ''}
-      </div>
-      <InlineUpload patientId={patientId} category="other"
-        placeholder="e.g. ID photo, consent form"
-        onUploaded={onChanged} />
-      {documents.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '.375rem', marginTop: '.75rem' }}>
-          {documents.map(d => <DocumentRow key={d.id} doc={d} onChanged={onChanged} />)}
+    <>
+      <DocumentPreviewModal item={preview} onClose={() => setPreview(null)} />
+
+      {/* Patient photos — phone-camera uploads, ID photos, etc. */}
+      <div style={{ background: 'white', borderRadius: 12, border: '1px solid #E2E8F0', padding: '1.25rem', marginBottom: '1rem' }}>
+        <div style={{ fontWeight: 700, color: NAVY, fontSize: '.9375rem', marginBottom: '.25rem' }}>
+          📷 Patient photos{photos.length > 0 ? ` (${photos.length})` : ''}
         </div>
-      )}
-    </div>
+        <div style={{ fontSize: '.6875rem', color: '#6B7280', marginBottom: '.75rem' }}>
+          Photos the patient has sent in (rash shots, injury pics, ID, etc). HEIC uploads need macOS Preview or iOS to view.
+        </div>
+        <InlineUpload patientId={patientId} category="patient_photo"
+          placeholder="e.g. Right thigh rash, 28 Dec"
+          onUploaded={onChanged} />
+        {photos.length === 0 ? (
+          <div style={{ fontSize: '.8125rem', color: '#9CA3AF', fontStyle: 'italic', marginTop: '.75rem' }}>No photos on file.</div>
+        ) : (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: '.625rem', marginTop: '.75rem' }}>
+            {photos.map(d => {
+              const isHeic = /heic|heif/i.test(d.mime_type || '') || /\.heic(\?|$)/i.test(d.file_url || '')
+              const thumb = d.file_url && !isHeic ? d.file_url : null
+              return (
+                <div key={d.id} onClick={() => setPreview(d)}
+                  style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8, overflow: 'hidden', cursor: 'pointer' }}>
+                  <div style={{ width: '100%', aspectRatio: '1 / 1', background: '#E2E8F0', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
+                    {thumb ? (
+                      <img src={thumb} alt={d.title || d.file_name || 'photo'}
+                        loading="lazy"
+                        style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                    ) : (
+                      <div style={{ color: '#6B7280', fontSize: '.6875rem', textAlign: 'center', padding: 4 }}>
+                        {isHeic ? '📱 HEIC' : '📎 file'}<br />
+                        <span style={{ fontSize: '.625rem' }}>click to open</span>
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ padding: '.375rem .5rem' }}>
+                    <div style={{ fontSize: '.6875rem', fontWeight: 700, color: NAVY, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.title || d.file_name || 'Photo'}</div>
+                    <div style={{ fontSize: '.625rem', color: '#6B7280' }}>
+                      {d.created_at ? new Date(d.created_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short' }) : ''}
+                      {d.source === 'patient_upload' ? ' · patient' : ''}
+                    </div>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Other documents — everything not Imaging/ACC/Lab/Photo. */}
+      <div style={{ background: 'white', borderRadius: 12, border: '1px solid #E2E8F0', padding: '1.25rem', marginBottom: '1rem' }}>
+        <div style={{ fontWeight: 700, color: NAVY, fontSize: '.9375rem', marginBottom: '.75rem' }}>
+          📎 Other documents{others.length > 0 ? ` (${others.length})` : ''}
+        </div>
+        <InlineUpload patientId={patientId} category="other"
+          placeholder="e.g. ID photo, consent form"
+          onUploaded={onChanged} />
+        {others.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '.375rem', marginTop: '.75rem' }}>
+            {others.map(d => <DocumentRow key={d.id} doc={d} onChanged={onChanged} onOpen={setPreview} />)}
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
+// Notes tab — per-patient chart-level notes. Two separate free-text
+// fields on the patients table: doctor_notes (clinical reasoning that
+// isn't tied to a single encounter) and admin_notes (admin/billing/
+// communication log). Both already live in the patients table (added
+// task #118 era) and are allowlisted on _patients.js PATCH.
+function NotesPanel({ patient, onSave }) {
+  const [doctor, setDoctor] = useState(patient.doctor_notes || '')
+  const [adminN, setAdminN] = useState(patient.admin_notes || '')
+  const [savingD, setSavingD] = useState(false)
+  const [savingA, setSavingA] = useState(false)
+  const [flashD, setFlashD] = useState('')
+  const [flashA, setFlashA] = useState('')
+
+  // Reset local state if admin switches patient while the tab is mounted.
+  React.useEffect(() => { setDoctor(patient.doctor_notes || '') ; setAdminN(patient.admin_notes || '') }, [patient.id])
+
+  async function saveDoctor() {
+    setSavingD(true); setFlashD('')
+    try { await onSave('doctor_notes', doctor); setFlashD('Saved'); setTimeout(() => setFlashD(''), 2000) }
+    catch (e) { setFlashD(e.message || 'Save failed') }
+    setSavingD(false)
+  }
+  async function saveAdmin() {
+    setSavingA(true); setFlashA('')
+    try { await onSave('admin_notes', adminN); setFlashA('Saved'); setTimeout(() => setFlashA(''), 2000) }
+    catch (e) { setFlashA(e.message || 'Save failed') }
+    setSavingA(false)
+  }
+
+  const card = { background: 'white', borderRadius: 12, border: '1px solid #E2E8F0', padding: '1.25rem', marginBottom: '1rem' }
+  const label = { fontWeight: 700, color: NAVY, fontSize: '.9375rem', marginBottom: '.25rem' }
+  const hint  = { fontSize: '.6875rem', color: '#6B7280', marginBottom: '.5rem' }
+  const area  = { width: '100%', minHeight: 180, padding: '.625rem .75rem', border: '1px solid #D1D5DB', borderRadius: 8, fontFamily: FF, fontSize: '.875rem', lineHeight: 1.5, boxSizing: 'border-box', resize: 'vertical' }
+  const btn   = { background: TEAL, color: 'white', border: 'none', borderRadius: 6, padding: '6px 14px', fontWeight: 700, fontSize: '.75rem', cursor: 'pointer', fontFamily: FF }
+
+  return (
+    <>
+      <div style={card}>
+        <div style={label}>🩺 Clinical notes</div>
+        <div style={hint}>Running clinical notes, ongoing issues, context for future consults. Visible to all clinicians who open this chart.</div>
+        <textarea value={doctor} onChange={e => setDoctor(e.target.value)} style={area} placeholder="e.g. On nortriptyline 25mg nocte for chronic L-sided migraines — prescribed by Patrick 12/Oct; patient re-presenting for refills every 2-3 months without escalation. Last GP visit July 2026." />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: '.5rem' }}>
+          <button onClick={saveDoctor} disabled={savingD || doctor === (patient.doctor_notes || '')} style={{ ...btn, opacity: (savingD || doctor === (patient.doctor_notes || '')) ? .5 : 1 }}>
+            {savingD ? 'Saving…' : 'Save clinical note'}
+          </button>
+          {flashD && <span style={{ fontSize: '.75rem', color: flashD === 'Saved' ? '#059669' : '#DC2626', fontWeight: 600 }}>{flashD}</span>}
+        </div>
+      </div>
+
+      <div style={card}>
+        <div style={label}>📝 Admin notes</div>
+        <div style={hint}>Non-clinical: billing queries, phone-call history, who left a voicemail, ticket refs. Not surfaced to patients.</div>
+        <textarea value={adminN} onChange={e => setAdminN(e.target.value)} style={area} placeholder="e.g. 29/Dec called re invoice — confirmed card on file, re-sent receipt. 15/Dec left voicemail about result follow-up, patient called back same evening." />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: '.5rem' }}>
+          <button onClick={saveAdmin} disabled={savingA || adminN === (patient.admin_notes || '')} style={{ ...btn, opacity: (savingA || adminN === (patient.admin_notes || '')) ? .5 : 1 }}>
+            {savingA ? 'Saving…' : 'Save admin note'}
+          </button>
+          {flashA && <span style={{ fontSize: '.75rem', color: flashA === 'Saved' ? '#059669' : '#DC2626', fontWeight: 600 }}>{flashA}</span>}
+        </div>
+      </div>
+    </>
   )
 }
 
@@ -871,19 +1097,22 @@ function SnapshotPanel({ patient, history, imaging, imagingDocs, labResults, onJ
           <div style={empty}>No prior consults</div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '.375rem' }}>
-            {recentEncounters.map(c => (
+            {recentEncounters.map(c => {
+              const dx = extractDiagnosis(c)
+              return (
               <div key={c.id} style={{ display: 'flex', alignItems: 'baseline', gap: '.75rem', fontSize: '.8125rem', borderBottom: '1px dotted #F1F5F9', paddingBottom: '.375rem' }}>
                 <span style={{ color: '#9CA3AF', fontSize: '.6875rem', minWidth: 90, whiteSpace: 'nowrap' }}>
                   {new Date(c.created_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' })}
                 </span>
-                <span style={{ color: NAVY, flex: 1, minWidth: 0 }}>
-                  {c.chief_complaint || <em style={{ color: '#9CA3AF' }}>(no chief complaint)</em>}
+                <span style={{ color: NAVY, flex: 1, minWidth: 0, fontWeight: dx ? 600 : 400 }}>
+                  {dx || c.chief_complaint || <em style={{ color: '#9CA3AF' }}>(no diagnosis)</em>}
                 </span>
                 <span style={{ color: '#6B7280', fontSize: '.6875rem' }}>
                   {c.provider_display_name || ''}
                 </span>
               </div>
-            ))}
+              )
+            })}
           </div>
         )}
       </div>
@@ -891,8 +1120,31 @@ function SnapshotPanel({ patient, history, imaging, imagingDocs, labResults, onJ
   )
 }
 
-// Encounters: full consult history with expandable notes. Extracted from
-// the old inline block so it only renders on the Encounters tab.
+// Extract a short "diagnosis" string from a consultation row. Prefers
+// ACC Read Code (coded dx), then parsed Assessment from notes_final
+// SOAP, then free-text diagnosis field, then chief_complaint as a last
+// resort. Returns null if nothing is available.
+function extractDiagnosis(c) {
+  if (c.acc_read_code) return c.acc_read_code
+  // notes_final is a JSON blob when the finaliser ran — it may carry
+  // a diagnosis field or a SOAP-structured assessment.
+  if (c.notes_final) {
+    try {
+      const parsed = typeof c.notes_final === 'string' ? JSON.parse(c.notes_final) : c.notes_final
+      if (parsed?.diagnosis) return String(parsed.diagnosis).slice(0, 160)
+      if (parsed?.assessment) return String(parsed.assessment).slice(0, 160)
+      if (parsed?.soap?.assessment) return String(parsed.soap.assessment).slice(0, 160)
+      // Some finalisers push the Dx into noteText prefixed with "A: "
+      const m = parsed?.noteText && String(parsed.noteText).match(/(?:^|\n)\s*A(?:ssessment)?\s*[:\-]\s*([^\n]+)/i)
+      if (m) return m[1].trim().slice(0, 160)
+    } catch { /* not JSON — fall through */ }
+  }
+  return null
+}
+
+// Encounters: date / diagnosis / provider columns (Patrick 2026-12-29 —
+// prior layout buried the diagnosis under a bold chief-complaint line).
+// Click a row to expand finalised notes + actions.
 function EncountersPanel({ history, expandedId, setExpandedId, onTaskFromConsult }) {
   if (history.length === 0) return (
     <div style={{ background: 'white', border: '1px solid #E2E8F0', borderRadius: 8, padding: '2rem', textAlign: 'center', color: '#9CA3AF', fontSize: '.875rem' }}>
@@ -904,28 +1156,51 @@ function EncountersPanel({ history, expandedId, setExpandedId, onTaskFromConsult
       <div style={{ fontWeight: 700, color: NAVY, fontSize: '.9375rem', marginBottom: '1rem' }}>
         Consultation history ({history.length})
       </div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '.5rem' }}>
-        {history.map(c => (
+      {/* Column header — 3 cols. Date / Diagnosis / Provider. */}
+      <div style={{ display: 'grid', gridTemplateColumns: '120px 1fr 180px auto', gap: '.75rem', alignItems: 'center', padding: '.375rem .75rem', fontSize: '.625rem', fontWeight: 700, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '.05em', borderBottom: '1px solid #E2E8F0', marginBottom: '.5rem' }}>
+        <span>Date</span>
+        <span>Diagnosis</span>
+        <span>Provider</span>
+        <span />
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '.375rem' }}>
+        {history.map(c => {
+          const dx = extractDiagnosis(c)
+          const chief = c.chief_complaint
+          return (
           <div key={c.id} style={{ background: '#F8FAFC', borderRadius: 8, border: '1px solid #E2E8F0', overflow: 'hidden' }}>
             <button onClick={() => setExpandedId(expandedId === c.id ? null : c.id)}
-              style={{ width: '100%', background: 'none', border: 'none', padding: '.75rem 1rem', cursor: 'pointer', textAlign: 'left', fontFamily: FF }}>
-              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '.75rem', marginBottom: '.5rem' }}>
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontSize: '.875rem', fontWeight: 600, color: NAVY, marginBottom: 2 }}>{c.chief_complaint || <span style={{ fontStyle: 'italic', color: '#9CA3AF' }}>No chief complaint captured</span>}</div>
-                  <div style={{ fontSize: '.75rem', color: '#6B7280' }}>
-                    {new Date(c.created_at).toLocaleString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })}
-                    {c.provider_display_name ? ` · ${c.provider_display_name}` : ''}
-                    {c.acc_read_code ? ` · ${c.acc_read_code}` : ''}
+              style={{ width: '100%', background: 'none', border: 'none', padding: '.625rem .75rem', cursor: 'pointer', textAlign: 'left', fontFamily: FF }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '120px 1fr 180px auto', gap: '.75rem', alignItems: 'center' }}>
+                <div style={{ fontSize: '.75rem', color: NAVY, fontWeight: 600 }}>
+                  {new Date(c.created_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' })}
+                  <div style={{ fontSize: '.625rem', color: '#6B7280', fontWeight: 400 }}>
+                    {new Date(c.created_at).toLocaleTimeString('en-NZ', { hour: 'numeric', minute: '2-digit' })}
                   </div>
                 </div>
-                <div style={{ display: 'flex', gap: 4 }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: '.8125rem', color: NAVY, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {dx || <span style={{ fontStyle: 'italic', color: '#9CA3AF', fontWeight: 500 }}>(no diagnosis)</span>}
+                  </div>
+                  {chief && chief !== dx && (
+                    <div style={{ fontSize: '.6875rem', color: '#6B7280', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      CC: {chief}
+                    </div>
+                  )}
+                </div>
+                <div style={{ fontSize: '.75rem', color: '#374151', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {c.provider_display_name || <span style={{ color: '#9CA3AF' }}>—</span>}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                   {c.prescription_issued && <Badge color={TEAL} bg="#EFF9F9">Rx</Badge>}
                   {c.referral_issued && <Badge color="#7C3AED" bg="#F5F3FF">Ref</Badge>}
-                  {c.gp_letter_sent_at && <Badge color="#065F46" bg="#D1FAE5">GP letter</Badge>}
+                  {c.gp_letter_sent_at && <Badge color="#065F46" bg="#D1FAE5">GP</Badge>}
+                  <span style={{ color: '#9CA3AF', fontSize: '.75rem', marginLeft: 4 }}>{expandedId === c.id ? '▲' : '▼'}</span>
                 </div>
-                <span style={{ color: '#9CA3AF', fontSize: '.75rem' }}>{expandedId === c.id ? '▲' : '▼'}</span>
               </div>
-              <JourneyTimeline consult={c} />
+              <div style={{ marginTop: '.375rem' }}>
+                <JourneyTimeline consult={c} />
+              </div>
             </button>
             <div style={{ padding: '0 1rem .75rem', display: 'flex', justifyContent: 'flex-end' }}>
               <button
@@ -972,7 +1247,7 @@ function EncountersPanel({ history, expandedId, setExpandedId, onTaskFromConsult
               )
             })()}
           </div>
-        ))}
+        )})}
       </div>
     </div>
   )
@@ -1192,6 +1467,7 @@ function PatientProfile({ patientId, onClose, onMerge }) {
           imaging: imaging.length + documents.filter(d => d.category === 'imaging').length,
           encounters: history.length,
           documents: documents.filter(d => d.category !== 'imaging').length,
+          notes: (patient.doctor_notes ? 1 : 0) + (patient.admin_notes ? 1 : 0),
         }}
       />
 
@@ -1206,6 +1482,8 @@ function PatientProfile({ patientId, onClose, onMerge }) {
           onSave={save}
         />
       )}
+
+      {activeTab === 'notes' && <NotesPanel patient={patient} onSave={save} />}
 
       {activeTab === 'labs' && <LabsFlowsheet results={labResults} />}
 

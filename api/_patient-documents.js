@@ -116,7 +116,7 @@ export default async function handler(req, res) {
     // Category tells the UI which chart section this doc renders under.
     // DB-level CHECK also enforces this; validate client-side here so a
     // bad value fails fast instead of producing a 500.
-    const ALLOWED_CATEGORIES = ['imaging','acc_form','lab_report','id_photo','gp_letter','other']
+    const ALLOWED_CATEGORIES = ['imaging','acc_form','lab_report','id_photo','gp_letter','patient_photo','other']
     if (category && !ALLOWED_CATEGORIES.includes(category)) {
       return res.status(400).json({ error: `category must be one of: ${ALLOWED_CATEGORIES.join(', ')}` })
     }
