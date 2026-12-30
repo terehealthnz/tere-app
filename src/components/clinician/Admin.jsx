@@ -3069,9 +3069,27 @@ function OverviewDashboard({ setAdminTab }) {
 
   const load = React.useCallback(async () => {
     try {
-      // NZ-local start-of-day
-      const nzNow = new Date(new Date().toLocaleString('en-US', { timeZone: 'Pacific/Auckland' }))
-      const startOfDayIso = new Date(nzNow.getFullYear(), nzNow.getMonth(), nzNow.getDate()).toISOString()
+      // NZ-local start-of-day — browser-timezone-safe. Previous version
+      // parsed an NZ wall-clock string as if it were local-browser time,
+      // which broke whenever the provider's Mac was on a non-NZ timezone
+      // (US Pacific while traveling, auto-DST slip, etc). Result: today's
+      // consult landed in the wrong 24h bucket and Revenue showed $0 even
+      // though status='complete' + payment_captured_at were set. Patrick
+      // 2026-12-30 Maaka Lawson incident.
+      //
+      // Reliable idiom: read current NZ date via Intl, then produce an
+      // ISO string with explicit NZ offset. Try +13:00 (DST) first, fall
+      // back to +12:00 (standard). Cheap, no deps.
+      const nzDate = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Pacific/Auckland', year: 'numeric', month: '2-digit', day: '2-digit',
+      }).format(new Date())  // e.g. '2026-12-31'
+      let startOfDayIso = null
+      for (const off of ['+13:00', '+12:00']) {
+        const candidate = new Date(`${nzDate}T00:00:00${off}`)
+        const hour = new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Auckland', hour: '2-digit', hour12: false }).format(candidate)
+        if (hour === '00') { startOfDayIso = candidate.toISOString(); break }
+      }
+      if (!startOfDayIso) startOfDayIso = new Date(Date.now() - 24*3600*1000).toISOString()
 
       const [queueR, pendingR, ticketsR, todayR, capturedR, flaggedR, complaintsR, failedR, auditR, abandonedR] = await Promise.allSettled([
         apiFetch('/api/get-queue').then(r => r.json()),

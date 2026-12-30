@@ -634,7 +634,22 @@ export default async function handler(req, res) {
     // Today's complete consults for the provider dashboard summary.
     // ?since=<iso> lets the caller pick the day-start (usually midnight local).
     if (filter === 'complete_today' || filter === 'complete_since') {
-      const since = req.query?.since || new Date(new Date().setHours(0,0,0,0)).toISOString()
+      const since = req.query?.since || (() => {
+        // NZ midnight (DST-aware). Vercel functions run in UTC, so `new
+        // Date().setHours(0,0,0,0)` would give UTC midnight and miss up to
+        // 13 hours of real NZ-today activity. Patrick 2026-12-30 Maaka
+        // Lawson incident — client was sending a bad `since` AND the
+        // server fallback would have been equally wrong. Both now fixed.
+        const nzDate = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Pacific/Auckland', year: 'numeric', month: '2-digit', day: '2-digit',
+        }).format(new Date())
+        for (const off of ['+13:00', '+12:00']) {
+          const c = new Date(`${nzDate}T00:00:00${off}`)
+          const h = new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Auckland', hour: '2-digit', hour12: false }).format(c)
+          if (h === '00') return c.toISOString()
+        }
+        return new Date(Date.now() - 24*3600*1000).toISOString()
+      })()
       const cols = projection || 'id, status, consultation_type, payment_amount, created_at, patient_first_name, patient_last_name, chief_complaint, acc_claim_number, acc_claim_status, outcome'
       const { data, error } = await supabase
         .from('consultations')
@@ -655,7 +670,22 @@ export default async function handler(req, res) {
     // T Hansen for $65, Windcave showed Comp APPROVED, Overview showed $0
     // because the consult was still mid-notes, status != 'complete').
     if (filter === 'captured_since') {
-      const since = req.query?.since || new Date(new Date().setHours(0,0,0,0)).toISOString()
+      const since = req.query?.since || (() => {
+        // NZ midnight (DST-aware). Vercel functions run in UTC, so `new
+        // Date().setHours(0,0,0,0)` would give UTC midnight and miss up to
+        // 13 hours of real NZ-today activity. Patrick 2026-12-30 Maaka
+        // Lawson incident — client was sending a bad `since` AND the
+        // server fallback would have been equally wrong. Both now fixed.
+        const nzDate = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Pacific/Auckland', year: 'numeric', month: '2-digit', day: '2-digit',
+        }).format(new Date())
+        for (const off of ['+13:00', '+12:00']) {
+          const c = new Date(`${nzDate}T00:00:00${off}`)
+          const h = new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Auckland', hour: '2-digit', hour12: false }).format(c)
+          if (h === '00') return c.toISOString()
+        }
+        return new Date(Date.now() - 24*3600*1000).toISOString()
+      })()
       const cols = projection || 'id, status, payment_amount, payment_captured_at, patient_first_name, patient_last_name'
       const { data, error } = await supabase
         .from('consultations')
