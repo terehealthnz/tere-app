@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useCallback } from 'react'
 import { getPatients, getPatient, getPatientConsultations, updatePatient, mergePatients } from '../../lib/supabase'
+import { apiFetch } from '../../lib/api'
 import { formatDob } from '../../lib/dob'
 import CreateProviderTaskModal from '../../components/clinician/CreateProviderTaskModal.jsx'
 import SendBackToQueueModal from '../../components/clinician/SendBackToQueueModal.jsx'
+import AdminPatientBreakGlassPrompt from '../../components/clinician/AdminPatientBreakGlassPrompt.jsx'
 
 const NAVY = '#0D2B45'
 const TEAL = '#0B6E76'
@@ -245,6 +247,226 @@ function EditableField({ label, value, onSave, inputType = 'textarea' }) {
   )
 }
 
+// Imaging & results on file (task #776). Lists radiology_reports for the
+// patient and lets admin mark closed-loop patient notification inline.
+// Radiology PATCH endpoint (mark_patient_notified) shipped 2026-12-29 in
+// commit 4fedb67.
+function ImagingSection({ reports, onChanged }) {
+  return (
+    <div style={{ background: 'white', borderRadius: 12, border: '1px solid #E2E8F0', padding: '1.25rem', marginBottom: '1rem' }}>
+      <div style={{ fontWeight: 700, color: NAVY, fontSize: '.9375rem', marginBottom: '1rem' }}>
+        🩻 Imaging &amp; results on file{reports.length > 0 ? ` (${reports.length})` : ''}
+      </div>
+      {reports.length === 0 ? (
+        <div style={{ fontSize: '.8125rem', color: '#9CA3AF', fontStyle: 'italic' }}>No imaging or results on file.</div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '.625rem' }}>
+          {reports.map(r => <ImagingRow key={r.id} report={r} onChanged={onChanged} />)}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ImagingRow({ report: r, onChanged }) {
+  const [open, setOpen] = useState(false)
+  const [method, setMethod] = useState('phone')
+  const [notes, setNotes] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [err, setErr] = useState('')
+  const alreadyNotified = !!r.patient_notified_at
+  const urgent = r.urgency === 'critical' || r.urgency === 'urgent'
+
+  async function markNotified() {
+    setSaving(true); setErr('')
+    try {
+      const res = await apiFetch('/api/radiology-reports', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: r.id,
+          action: 'mark_patient_notified',
+          notification_method: method,
+          notification_notes: notes.trim() || null,
+        }),
+      })
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}))
+        throw new Error(d.error || `Save failed (${res.status})`)
+      }
+      setOpen(false); setNotes('')
+      onChanged?.()
+    } catch (e) { setErr(e.message || 'Save failed') }
+    setSaving(false)
+  }
+
+  return (
+    <div style={{ background: urgent ? '#FEF2F2' : '#F8FAFC', border: `1px solid ${urgent ? '#FECACA' : '#E2E8F0'}`, borderRadius: 8, padding: '.75rem .875rem' }}>
+      <div style={{ display: 'flex', alignItems: 'flex-start', gap: '.5rem' }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: '.875rem', fontWeight: 700, color: NAVY, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginBottom: 2 }}>
+            <span>{r.study_type || 'Radiology report'}{r.body_part ? ` — ${r.body_part}` : ''}</span>
+            {urgent && (
+              <span style={{ background: r.urgency === 'critical' ? '#DC2626' : '#F59E0B', color: 'white', fontSize: '.625rem', fontWeight: 700, padding: '1px 6px', borderRadius: 99, textTransform: 'uppercase', letterSpacing: '.03em' }}>
+                {r.urgency}
+              </span>
+            )}
+          </div>
+          {r.clinical_impression && (
+            <div style={{ fontSize: '.75rem', color: '#374151', marginBottom: 3, overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>
+              {r.clinical_impression}
+            </div>
+          )}
+          <div style={{ fontSize: '.6875rem', color: '#6B7280' }}>
+            {r.received_at ? new Date(r.received_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' }) : '—'}
+            {r.sender_name ? ` · ${r.sender_name}` : ''}
+          </div>
+        </div>
+        {alreadyNotified && (
+          <span title={`Notified ${new Date(r.patient_notified_at).toLocaleString('en-NZ')}${r.patient_notified_method ? ` via ${r.patient_notified_method.replace('_', ' ')}` : ''}`}
+            style={{ background: '#E0F2FE', color: '#075985', fontSize: '.625rem', fontWeight: 700, padding: '2px 8px', borderRadius: 99, flexShrink: 0 }}>
+            ✓ NOTIFIED
+          </span>
+        )}
+      </div>
+      {!alreadyNotified && (
+        <div style={{ marginTop: '.625rem' }}>
+          {!open ? (
+            <button onClick={() => setOpen(true)}
+              style={{ background: '#059669', color: 'white', border: 'none', padding: '6px 12px', borderRadius: 6, fontWeight: 700, fontSize: '.75rem', cursor: 'pointer', fontFamily: FF }}>
+              Mark patient notified
+            </button>
+          ) : (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+              <select value={method} onChange={e => setMethod(e.target.value)}
+                style={{ padding: '6px 8px', border: '1px solid #D1D5DB', borderRadius: 6, fontSize: '.75rem', fontFamily: FF, background: 'white' }}>
+                <option value="phone">Phone call</option>
+                <option value="sms">SMS</option>
+                <option value="email">Email</option>
+                <option value="in_person">In person</option>
+                <option value="portal">Patient portal</option>
+                <option value="other">Other</option>
+              </select>
+              <input type="text" value={notes} onChange={e => setNotes(e.target.value)}
+                placeholder="Optional notes (voicemail left, what was discussed)"
+                style={{ flex: 1, minWidth: 160, padding: '6px 8px', border: '1px solid #D1D5DB', borderRadius: 6, fontSize: '.75rem', fontFamily: FF }} />
+              <button onClick={markNotified} disabled={saving}
+                style={{ background: '#059669', color: 'white', border: 'none', padding: '6px 12px', borderRadius: 6, fontWeight: 700, fontSize: '.75rem', cursor: 'pointer', fontFamily: FF, opacity: saving ? .6 : 1 }}>
+                {saving ? 'Saving…' : 'Save'}
+              </button>
+              <button onClick={() => { setOpen(false); setNotes(''); setErr('') }}
+                style={{ background: 'none', border: 'none', color: '#6B7280', cursor: 'pointer', fontSize: '.75rem', fontFamily: FF }}>Cancel</button>
+            </div>
+          )}
+          {err && <div style={{ color: '#991B1B', fontSize: '.6875rem', marginTop: 4 }}>{err}</div>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// Documents on file (task #776). Lists patient_documents with upload form.
+// Reuses /api/patient-documents endpoint (POST with base64 body; 20 MB cap).
+function DocumentsSection({ documents, patientId, onChanged }) {
+  const [title, setTitle] = useState('')
+  const [file, setFile] = useState(null)
+  const [uploading, setUploading] = useState(false)
+  const [err, setErr] = useState('')
+
+  async function upload() {
+    if (!file) { setErr('Pick a file first'); return }
+    if (!title.trim()) { setErr('Give the document a title'); return }
+    setUploading(true); setErr('')
+    try {
+      const buf = await file.arrayBuffer()
+      const b64 = btoa(String.fromCharCode(...new Uint8Array(buf)))
+      const res = await apiFetch('/api/patient-documents', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          patientId,
+          title: title.trim(),
+          fileName: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          fileBase64: b64,
+        }),
+      })
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}))
+        throw new Error(d.error || `Upload failed (${res.status})`)
+      }
+      setTitle(''); setFile(null)
+      const input = document.getElementById(`pt-doc-file-${patientId}`)
+      if (input) input.value = ''
+      onChanged?.()
+    } catch (e) { setErr(e.message || 'Upload failed') }
+    setUploading(false)
+  }
+
+  async function del(docId) {
+    if (!window.confirm('Delete this document? This cannot be undone.')) return
+    try {
+      const res = await apiFetch(`/api/patient-documents?id=${encodeURIComponent(docId)}`, { method: 'DELETE' })
+      if (!res.ok) throw new Error(`Delete failed (${res.status})`)
+      onChanged?.()
+    } catch (e) { alert(e.message || 'Delete failed') }
+  }
+
+  return (
+    <div style={{ background: 'white', borderRadius: 12, border: '1px solid #E2E8F0', padding: '1.25rem', marginBottom: '1rem' }}>
+      <div style={{ fontWeight: 700, color: NAVY, fontSize: '.9375rem', marginBottom: '1rem' }}>
+        📎 Documents{documents.length > 0 ? ` (${documents.length})` : ''}
+      </div>
+      <div style={{ background: '#F8FAFC', border: '1px dashed #CBD5E1', borderRadius: 8, padding: '.75rem', marginBottom: documents.length > 0 ? '.75rem' : 0 }}>
+        <div style={{ fontSize: '.75rem', color: '#6B7280', marginBottom: '.5rem' }}>
+          Upload a PDF, image, or scan to the patient chart (e.g. external radiology result, lab report, ID photo). 20 MB max.
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <input type="text" value={title} onChange={e => setTitle(e.target.value)}
+            placeholder="Document title (e.g. R shoulder US 29 Dec 2026)"
+            style={{ padding: '7px 9px', border: '1px solid #D1D5DB', borderRadius: 6, fontSize: '.8125rem', fontFamily: FF, boxSizing: 'border-box', width: '100%' }} />
+          <input id={`pt-doc-file-${patientId}`} type="file" onChange={e => setFile(e.target.files?.[0] || null)}
+            accept=".pdf,.jpg,.jpeg,.png,.heic,.webp,.doc,.docx,.txt"
+            style={{ fontSize: '.75rem', fontFamily: FF }} />
+          <div>
+            <button onClick={upload} disabled={uploading || !file || !title.trim()}
+              style={{ background: TEAL, color: 'white', border: 'none', padding: '7px 14px', borderRadius: 6, fontWeight: 700, fontSize: '.8125rem', cursor: 'pointer', fontFamily: FF, opacity: (uploading || !file || !title.trim()) ? .6 : 1 }}>
+              {uploading ? 'Uploading…' : 'Upload'}
+            </button>
+          </div>
+          {err && <div style={{ color: '#991B1B', fontSize: '.75rem' }}>{err}</div>}
+        </div>
+      </div>
+      {documents.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '.375rem' }}>
+          {documents.map(d => (
+            <div key={d.id} style={{ display: 'flex', alignItems: 'center', gap: '.5rem', padding: '.5rem .625rem', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 6 }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: '.8125rem', fontWeight: 700, color: NAVY, marginBottom: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {d.file_url ? (
+                    <a href={d.file_url} target="_blank" rel="noreferrer" style={{ color: NAVY, textDecoration: 'none' }}>
+                      {d.title || d.file_name}
+                    </a>
+                  ) : (d.title || d.file_name)}
+                </div>
+                <div style={{ fontSize: '.6875rem', color: '#6B7280' }}>
+                  {d.uploaded_by_name ? `${d.uploaded_by_name} · ` : ''}
+                  {d.created_at ? new Date(d.created_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' }) : ''}
+                  {d.source ? ` · ${d.source.replace('_', ' ')}` : ''}
+                </div>
+              </div>
+              <button onClick={() => del(d.id)}
+                style={{ background: 'none', border: 'none', color: '#DC2626', fontSize: '.75rem', fontWeight: 600, cursor: 'pointer', fontFamily: FF }}>
+                Delete
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function PatientProfile({ patientId, onClose, onMerge }) {
   const [patient, setPatient]   = useState(null)
   const [history, setHistory]   = useState([])
@@ -257,8 +479,39 @@ function PatientProfile({ patientId, onClose, onMerge }) {
   const [taskParentId, setTaskParentId]   = useState(null)  // null = admin picks; set = pre-filled from a consult row
   const [taskFlash, setTaskFlash]         = useState(null)
   const [sendBackOpen, setSendBackOpen]   = useState(false)
+  // Break-glass gate (task #777). HDC accountability requires a documented
+  // reason when admin opens a patient chart outside a scheduled consult.
+  // Cached per-session in sessionStorage so admin isn't re-prompted on
+  // every nav; cleared on browser close or sign-out.
+  const [bgGranted, setBgGranted] = useState(() => {
+    try { return !!sessionStorage.getItem(`tere_admin_bg_${patientId}`) } catch { return false }
+  })
+  // Imaging + documents loaded independently so they refresh after
+  // Mark Notified / upload actions without reloading the whole chart.
+  const [imaging, setImaging]   = useState([])
+  const [documents, setDocuments] = useState([])
+
+  const loadImaging = useCallback(async () => {
+    try {
+      const r = await apiFetch(`/api/radiology-reports?patient_id=${encodeURIComponent(patientId)}`)
+      const d = await r.json()
+      setImaging(Array.isArray(d.reports) ? d.reports : [])
+    } catch { setImaging([]) }
+  }, [patientId])
+
+  const loadDocuments = useCallback(async () => {
+    try {
+      const r = await apiFetch(`/api/patient-documents?patientId=${encodeURIComponent(patientId)}`)
+      const d = await r.json()
+      setDocuments(Array.isArray(d.documents) ? d.documents : [])
+    } catch { setDocuments([]) }
+  }, [patientId])
 
   useEffect(() => {
+    // Only fetch PHI after break-glass has been recorded. If the admin
+    // dismisses the gate (onCancel), they are routed back to the list
+    // before any patient data hits the client.
+    if (!bgGranted) return
     async function load() {
       try {
         const [pt, hist] = await Promise.all([
@@ -270,7 +523,9 @@ function PatientProfile({ patientId, onClose, onMerge }) {
       } catch {} finally { setLoading(false) }
     }
     load()
-  }, [patientId])
+    loadImaging()
+    loadDocuments()
+  }, [patientId, bgGranted, loadImaging, loadDocuments])
 
   async function save(field, value) {
     await updatePatient(patientId, { [field]: value })
@@ -292,6 +547,17 @@ function PatientProfile({ patientId, onClose, onMerge }) {
     setMerging(false)
   }
 
+  if (!bgGranted) return (
+    <AdminPatientBreakGlassPrompt
+      patientId={patientId}
+      // Patient name is intentionally NOT passed here — we haven't fetched
+      // the patient row yet, by design. Admin sees only the id until they
+      // justify access.
+      patientName={null}
+      onGranted={() => setBgGranted(true)}
+      onCancel={onClose}
+    />
+  )
   if (loading) return (
     <div style={{ padding: '3rem', textAlign: 'center', color: '#9CA3AF' }}>Loading…</div>
   )
@@ -426,6 +692,10 @@ function PatientProfile({ patientId, onClose, onMerge }) {
             <div style={{ fontWeight: 700, color: NAVY, fontSize: '.9375rem', marginBottom: '1rem' }}>Medical history</div>
             <EditableField label="" value={patient.medical_history} onSave={v => save('medical_history', v)} />
           </div>
+
+          <ImagingSection reports={imaging} onChanged={loadImaging} />
+
+          <DocumentsSection documents={documents} patientId={patientId} onChanged={loadDocuments} />
         </div>
       </div>
 
