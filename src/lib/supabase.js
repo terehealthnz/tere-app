@@ -434,9 +434,10 @@ export async function getCompleteSince(sinceISO, columns = null) {
   if (columns) params.columns = columns
   return consultsFilter('complete_since', params)
 }
-export async function getCapturedSince(sinceISO, columns = null) {
+export async function getCapturedSince(sinceISO, columns = null, untilISO = null) {
   const params = { since: sinceISO }
   if (columns) params.columns = columns
+  if (untilISO) params.until = untilISO
   return consultsFilter('captured_since', params)
 }
 export async function getPendingNotes(columns = null, limit = 50) {

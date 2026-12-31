@@ -686,14 +686,16 @@ export default async function handler(req, res) {
         }
         return new Date(Date.now() - 24*3600*1000).toISOString()
       })()
+      const until = req.query?.until || null
       const cols = projection || 'id, status, payment_amount, payment_captured_at, patient_first_name, patient_last_name'
-      const { data, error } = await supabase
+      let q = supabase
         .from('consultations')
         .select(cols)
         .not('payment_captured_at', 'is', null)
         .eq('is_practice', practice)
         .gte('payment_captured_at', String(since))
-        .order('payment_captured_at', { ascending: false })
+      if (until) q = q.lt('payment_captured_at', String(until))
+      const { data, error } = await q.order('payment_captured_at', { ascending: false })
       if (error) { console.error('[consultations] captured_since failed:', error); return res.status(500).json({ error: 'Server error' }) }
       return res.status(200).json({ consultations: redactList(data || []) })
     }

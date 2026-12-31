@@ -3070,10 +3070,18 @@ function OverviewDashboard({ setAdminTab }) {
   const [alerts, setAlerts]       = React.useState([])
   const [activity, setActivity]   = React.useState([])
   const [loading, setLoading]     = React.useState(true)
-  // Separate loading state for fetch failures: if any of today's queries
-  // timed out, surface that to the UI so the user understands the strip
-  // is stale.
   const [fetchError, setFetchError] = React.useState(null)
+
+  // Month picker for the "Revenue/ACC this month" tiles. Defaults to the
+  // current NZ month. Patrick 2027-01-01: when the admin's local date
+  // (e.g. US Pacific Dec 31) disagrees with NZ (Jan 1 already), the
+  // dashboard's business-correct NZ-month view looked like "missing
+  // data" until you flipped back to December. Dropdown removes the
+  // ambiguity — admin can view any past month on demand.
+  const nzTodayStr = React.useMemo(() => new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Pacific/Auckland', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date()), [])
+  const [selectedYm, setSelectedYm] = React.useState(nzTodayStr.slice(0, 7)) // 'YYYY-MM'
 
   const load = React.useCallback(async () => {
     try {
@@ -3099,16 +3107,22 @@ function OverviewDashboard({ setAdminTab }) {
       }
       if (!startOfDayIso) startOfDayIso = new Date(Date.now() - 24*3600*1000).toISOString()
 
-      // Start-of-month in NZ time, same idiom as start-of-day. Patrick
-      // 2027-01-01 — adds "Revenue this month" KPI next to Revenue today.
-      const nzYm = nzDate.slice(0, 7)  // 'YYYY-MM'
-      let startOfMonthIso = null
-      for (const off of ['+13:00', '+12:00']) {
-        const candidate = new Date(`${nzYm}-01T00:00:00${off}`)
-        const hour = new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Auckland', hour: '2-digit', hour12: false }).format(candidate)
-        if (hour === '00') { startOfMonthIso = candidate.toISOString(); break }
+      // NZ month boundaries for the SELECTED month (dropdown). Same idiom
+      // as start-of-day. selectedYm is 'YYYY-MM'; next-month calc handles
+      // the Dec→Jan rollover. endOfMonthIso = exclusive upper bound = start
+      // of NEXT NZ month, so capture_at < endOfMonthIso.
+      const [selYear, selMonth] = selectedYm.split('-').map(Number)
+      const nextYm = selMonth === 12 ? `${selYear + 1}-01` : `${selYear}-${String(selMonth + 1).padStart(2, '0')}`
+      const nzMidnightIso = (ymd) => {
+        for (const off of ['+13:00', '+12:00']) {
+          const c = new Date(`${ymd}T00:00:00${off}`)
+          const h = new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Auckland', hour: '2-digit', hour12: false }).format(c)
+          if (h === '00') return c.toISOString()
+        }
+        return null
       }
-      if (!startOfMonthIso) startOfMonthIso = new Date(Date.now() - 31*24*3600*1000).toISOString()
+      const startOfMonthIso = nzMidnightIso(`${selectedYm}-01`) || new Date(Date.now() - 31*24*3600*1000).toISOString()
+      const endOfMonthIso   = nzMidnightIso(`${nextYm}-01`) // exclusive upper bound, may be null for current month → unbounded
 
       // EVERY fetch gets its own .catch so no single endpoint failure can
       // cascade into a rejected Promise.allSettled slot. Previously
@@ -3125,7 +3139,7 @@ function OverviewDashboard({ setAdminTab }) {
         apiFetch('/api/patient-support?status=new').then(r => r.json()).catch(e => ({ __err: String(e?.message || e), tickets: [] })),
         getCompleteSince(startOfDayIso, 'id, payment_amount, completed_at, patient_first_name, patient_last_name, provider_display_name').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
         getCapturedSince(startOfDayIso, 'id, payment_amount, payment_captured_at, patient_first_name, patient_last_name').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
-        getCapturedSince(startOfMonthIso, 'id, payment_amount, acc_eligible').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
+        getCapturedSince(startOfMonthIso, 'id, payment_amount, acc_eligible', endOfMonthIso).catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
         getFlaggedNotes('id, patient_first_name, patient_last_name, created_at').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
         apiFetch('/api/complaints').then(r => r.json()).catch(e => ({ __err: String(e?.message || e), complaints: [] })),
         getPaymentPendingConsultations('id, patient_first_name, patient_last_name, payment_amount, created_at').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
@@ -3316,7 +3330,7 @@ function OverviewDashboard({ setAdminTab }) {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [selectedYm])
 
   React.useEffect(() => {
     load()
@@ -3384,22 +3398,56 @@ function OverviewDashboard({ setAdminTab }) {
         </div>
       )}
 
+      {/* Month picker — drives the two "Revenue/ACC for month" tiles.
+          12 months back from the current NZ month; selecting past month
+          pulls historical numbers via the captured_since `until` upper
+          bound. Current NZ month is default — on current month, "MTD"
+          suffix added to signal partial. */}
+      <div style={{ display:'flex', alignItems:'center', gap:'.65rem', marginBottom:'.75rem', flexWrap:'wrap' }}>
+        <span style={{ fontSize:'.75rem', color:'#6B7280', fontWeight:600, textTransform:'uppercase', letterSpacing:'.04em' }}>Showing month:</span>
+        <select
+          value={selectedYm}
+          onChange={e => { setSelectedYm(e.target.value); setLoading(true); setKpis(null) }}
+          style={{ fontSize:'.85rem', padding:'.3rem .55rem', border:'1px solid #E2E8F0', borderRadius:6, background:'white', color:'#0D2B45', fontWeight:600 }}
+        >
+          {Array.from({ length: 12 }).map((_, i) => {
+            const [y, m] = nzTodayStr.slice(0, 7).split('-').map(Number)
+            const mi = m - 1 - i
+            const year = y + Math.floor(mi / 12)
+            const month = ((mi % 12) + 12) % 12
+            const ym = `${year}-${String(month + 1).padStart(2, '0')}`
+            const label = new Intl.DateTimeFormat('en-NZ', { timeZone: 'Pacific/Auckland', month: 'long', year: 'numeric' }).format(new Date(Date.UTC(year, month, 15)))
+            return <option key={ym} value={ym}>{label}{i === 0 ? ' (current NZ)' : ''}</option>
+          })}
+        </select>
+      </div>
+
       {/* KPI strip. Values are guaranteed numbers (per-fetch catches in
           load() default to 0 / []); any fetch that silently failed is
           surfaced in the fetchError banner above. */}
       <div style={{ display:'flex', gap:'1rem', flexWrap:'wrap', marginBottom:'1rem' }}>
-        <KPI label="Revenue today"
-          value={`$${((k.revenueToday || 0) / 100).toFixed(0)}`}
-          sub={`${k.consultsToday || 0} consult${(k.consultsToday || 0) === 1 ? '' : 's'}`}
-          color="#059669" />
-        <KPI label={`Revenue ${new Intl.DateTimeFormat('en-NZ', { timeZone: 'Pacific/Auckland', month: 'short', year: 'numeric' }).format(new Date())} (NZ)`}
-          value={`$${((k.revenueMonth || 0) / 100).toFixed(0)}`}
-          sub={`${k.consultsMonth || 0} consult${(k.consultsMonth || 0) === 1 ? '' : 's'} MTD · NZ time`}
-          color="#059669" />
-        <KPI label={`ACC ${new Intl.DateTimeFormat('en-NZ', { timeZone: 'Pacific/Auckland', month: 'short', year: 'numeric' }).format(new Date())}`}
-          value={`$${((k.accRevenueMonth || 0) / 100).toFixed(0)}`}
-          sub={`${k.accConsultsMonth || 0} ACC consult${(k.accConsultsMonth || 0) === 1 ? '' : 's'}`}
-          color="#059669" />
+        {(() => {
+          const [sy, sm] = selectedYm.split('-').map(Number)
+          const selectedLabel = new Intl.DateTimeFormat('en-NZ', { timeZone: 'Pacific/Auckland', month: 'short', year: 'numeric' }).format(new Date(Date.UTC(sy, sm - 1, 15)))
+          const isCurrentNzMonth = selectedYm === nzTodayStr.slice(0, 7)
+          const mtdSuffix = isCurrentNzMonth ? ' MTD' : ''
+          return (
+            <>
+              <KPI label="Revenue today"
+                value={`$${((k.revenueToday || 0) / 100).toFixed(0)}`}
+                sub={`${k.consultsToday || 0} consult${(k.consultsToday || 0) === 1 ? '' : 's'}`}
+                color="#059669" />
+              <KPI label={`Revenue ${selectedLabel}${mtdSuffix}`}
+                value={`$${((k.revenueMonth || 0) / 100).toFixed(0)}`}
+                sub={`${k.consultsMonth || 0} consult${(k.consultsMonth || 0) === 1 ? '' : 's'} · NZ month`}
+                color="#059669" />
+              <KPI label={`ACC ${selectedLabel}${mtdSuffix}`}
+                value={`$${((k.accRevenueMonth || 0) / 100).toFixed(0)}`}
+                sub={`${k.accConsultsMonth || 0} ACC consult${(k.accConsultsMonth || 0) === 1 ? '' : 's'}`}
+                color="#059669" />
+            </>
+          )
+        })()}
         <KPI label="In queue now"
           value={k.queueCount ?? 0}
           sub={(k.queueCount || 0) ? 'Live patients waiting' : 'Empty'}
