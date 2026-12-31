@@ -4,7 +4,43 @@
 // Twilio / ACC signature verification for webhooks; CRON_SECRET for cron
 // routes). VITE_TERE_API_KEY can be deleted from the Vercel env.
 
+// Mobile diagnostic registry (2026-12-30 Patrick "Operations still hard
+// loading" on admin mobile). Each in-flight apiFetch call pushes an entry
+// here with its lifecycle state; the MobileApiDiagnostic component on
+// Operations renders a live list so mobile users without devtools can see
+// which endpoints hang, how long they've been pending, and what stage of
+// the request pipeline they're stuck in.
+const __apiDiag = {
+  entries: [],
+  listeners: new Set(),
+}
+function diagPush(entry) {
+  __apiDiag.entries.push(entry)
+  if (__apiDiag.entries.length > 20) __apiDiag.entries.shift()
+  __apiDiag.listeners.forEach(fn => { try { fn() } catch {} })
+  return entry
+}
+function diagUpdate(entry, patch) {
+  Object.assign(entry, patch)
+  __apiDiag.listeners.forEach(fn => { try { fn() } catch {} })
+}
+export function subscribeApiDiag(fn) {
+  __apiDiag.listeners.add(fn)
+  return () => __apiDiag.listeners.delete(fn)
+}
+export function getApiDiag() {
+  return __apiDiag.entries.slice()
+}
+
 export async function apiFetch(path, options = {}) {
+  const diag = diagPush({
+    path: String(path).slice(0, 60),
+    state: 'starting',
+    startedAt: Date.now(),
+    completedAt: null,
+    status: null,
+    error: null,
+  })
   const headers = {
     'Content-Type': 'application/json',
     ...(options.headers || {}),
@@ -31,6 +67,7 @@ export async function apiFetch(path, options = {}) {
   // the header and let cookie auth handle it. Cookie auth is the admin's
   // real credential anyway (JWT header is only populated if the browser
   // happens to have an active Supabase session in localStorage).
+  diagUpdate(diag, { state: 'auth-header' })
   if (!headers['Authorization']) {
     try {
       const { supabase } = await import('./supabase')
@@ -74,6 +111,7 @@ export async function apiFetch(path, options = {}) {
   // without this race the whole apiFetch stalls before the request even
   // leaves the browser. Elevation token is optional for most reads — skip
   // and let the request go without it rather than blocking forever.
+  diagUpdate(diag, { state: 'elev-token' })
   if (!headers['x-elevation-token']) {
     try {
       const modOrNull = await Promise.race([
@@ -113,7 +151,12 @@ export async function apiFetch(path, options = {}) {
   // context. Cookie-based auth closes Blacklock WEB-0923-0655443636.
   let res
   try {
+    diagUpdate(diag, { state: 'fetching' })
     res = await fetch(path, { credentials: 'include', ...options, headers, signal: abortCtrl?.signal || options.signal })
+    diagUpdate(diag, { state: 'response', status: res.status, completedAt: Date.now() })
+  } catch (e) {
+    diagUpdate(diag, { state: 'error', error: (e?.message || String(e)).slice(0, 80), completedAt: Date.now() })
+    throw e
   } finally {
     if (timer) clearTimeout(timer)
   }

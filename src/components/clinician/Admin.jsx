@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback, lazy, Suspense } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { getWaitlist, markWaitlistNotified, providerDisplayName, updateConsultation, updateProvider, getAccPendingConsultations, getPendingPrescriptions, createEmployer, updateEmployer, addEmployerEmployees, getEmployers, getEmployerEmployeeCounts, getEmployerEmployees, deleteEmployerEmployee, updateEmployerEmployee, getRecentConsultations, getPaymentPendingConsultations, getRecallPendingConsultations, getCompleteSince, getCapturedSince, getFlaggedNotes, getConsultsByEmployer, getProviderPeriodConsults, getConsultDiagnostic, sendConsultCheckin, findPatientByNhi, listPromoCodes, createPromoCode, updatePromoCode, revokePromoCode, getPromoCodeRedemptions, issuePromoToPatient, getPatients } from '../../lib/supabase'
-import { apiFetch } from '../../lib/api'
+import { apiFetch, subscribeApiDiag, getApiDiag } from '../../lib/api'
 const AdminGpConfig = lazy(() => import('../../pages/clinician/AdminGpConfig'))
 import AdminPayroll   from '../../pages/clinician/AdminPayroll'
 import AdminResearch  from '../../pages/clinician/AdminResearch'
@@ -8394,6 +8394,79 @@ function InvestigatePanel({ consultationId, diag, loading }) {
   )
 }
 
+// Mobile diagnostic panel for apiFetch lifecycle. Renders at the top of
+// Operations when the viewport is phone-sized. Shows each in-flight +
+// recently-completed request with its lifecycle state (starting →
+// auth-header → elev-token → fetching → response/error), elapsed time,
+// and HTTP status. Patrick 2026-12-30: "still hard loading" → the
+// 1s getSession / ElevationModal timeouts weren't the root cause.
+// Instead of guessing more, surface the real state so he can screenshot
+// and we see exactly which endpoint hangs at which stage. Re-renders
+// every 500ms while anything is in-flight.
+function ApiDiagnosticPanel() {
+  const [isMobile, setIsMobile] = React.useState(() =>
+    typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
+  )
+  const [tick, setTick] = React.useState(0)
+  React.useEffect(() => {
+    const mql = window.matchMedia('(max-width: 767px)')
+    const update = () => setIsMobile(mql.matches)
+    mql.addEventListener?.('change', update)
+    return () => mql.removeEventListener?.('change', update)
+  }, [])
+  // Subscribe to diag registry; also auto-tick while anything's in-flight
+  // so elapsed-time counters update visibly.
+  React.useEffect(() => {
+    const unsub = subscribeApiDiag(() => setTick(t => t + 1))
+    const iv = setInterval(() => setTick(t => t + 1), 500)
+    return () => { unsub(); clearInterval(iv) }
+  }, [])
+  if (!isMobile) return null
+  const now = Date.now()
+  const entries = getApiDiag().slice().reverse().slice(0, 10)
+  const inFlight = entries.filter(e => !e.completedAt).length
+  const errored = entries.filter(e => e.state === 'error').length
+  const headerColour = errored > 0 ? '#DC2626' : inFlight > 0 ? '#D97706' : '#059669'
+  return (
+    <div style={{
+      background: 'white', border: '1px solid #E2E8F0', borderRadius: 12,
+      padding: '.75rem .875rem', marginBottom: '1rem',
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+      fontSize: '.6875rem', lineHeight: 1.4,
+    }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '.5rem', fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: '.75rem', fontWeight: 700 }}>
+        <span style={{ color: headerColour }}>
+          {inFlight > 0 ? `${inFlight} in-flight` : errored > 0 ? `${errored} failed` : 'All idle'}
+          {' · '}Mobile API diagnostic
+        </span>
+        <button
+          onClick={() => window.location.reload()}
+          style={{ background: '#F3F4F6', border: 'none', padding: '4px 10px', borderRadius: 6, cursor: 'pointer', fontFamily: 'inherit', fontSize: '.6875rem', fontWeight: 700 }}
+        >Reload</button>
+      </div>
+      {entries.length === 0 && (
+        <div style={{ color: '#9CA3AF' }}>No API calls yet — Operations panels mount in a moment.</div>
+      )}
+      {entries.map((e, i) => {
+        const elapsed = Math.round(((e.completedAt || now) - e.startedAt) / 100) / 10
+        const colour = e.state === 'error' ? '#DC2626'
+                     : e.completedAt ? (e.status >= 400 ? '#D97706' : '#059669')
+                     : '#6B7280'
+        return (
+          <div key={i} style={{ borderTop: i > 0 ? '1px solid #F3F4F6' : 'none', padding: '4px 0', color: colour }}>
+            <span style={{ fontWeight: 700 }}>{elapsed}s</span>{' '}
+            <span>{e.state}</span>
+            {e.status ? <span> · {e.status}</span> : null}
+            {e.error ? <span> · {e.error}</span> : null}
+            <br />
+            <span style={{ color: '#6B7280', wordBreak: 'break-all' }}>{e.path}</span>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 function FunnelPanel() {
   const navigate = useNavigate()
   // NZT calendar date helpers — ensures "Today" = midnight-to-midnight NZT
@@ -9523,7 +9596,7 @@ function AdminBody() {
             case 'overview':
               return <><OverviewDashboard setAdminTab={setAdminTab} /></>
             case 'operations':
-              return <><FunnelPanel /><TimingPanel /><RecallsPanel /><PendingApprovalsPanel />{WaitlistPanel}<OutstandingPrescriptions /><OutstandingReferrals /></>
+              return <><ApiDiagnosticPanel /><FunnelPanel /><TimingPanel /><RecallsPanel /><PendingApprovalsPanel />{WaitlistPanel}<OutstandingPrescriptions /><OutstandingReferrals /></>
             case 'finance':
               return <><AnalyticsPanel /><FailedPayments /><AdminPayroll embedded /></>
             case 'team':
