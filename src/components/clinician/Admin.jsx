@@ -3099,6 +3099,17 @@ function OverviewDashboard({ setAdminTab }) {
       }
       if (!startOfDayIso) startOfDayIso = new Date(Date.now() - 24*3600*1000).toISOString()
 
+      // Start-of-month in NZ time, same idiom as start-of-day. Patrick
+      // 2027-01-01 — adds "Revenue this month" KPI next to Revenue today.
+      const nzYm = nzDate.slice(0, 7)  // 'YYYY-MM'
+      let startOfMonthIso = null
+      for (const off of ['+13:00', '+12:00']) {
+        const candidate = new Date(`${nzYm}-01T00:00:00${off}`)
+        const hour = new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Auckland', hour: '2-digit', hour12: false }).format(candidate)
+        if (hour === '00') { startOfMonthIso = candidate.toISOString(); break }
+      }
+      if (!startOfMonthIso) startOfMonthIso = new Date(Date.now() - 31*24*3600*1000).toISOString()
+
       // EVERY fetch gets its own .catch so no single endpoint failure can
       // cascade into a rejected Promise.allSettled slot. Previously
       // queue/pending/tickets/today had NO catch — if any one threw during
@@ -3108,12 +3119,13 @@ function OverviewDashboard({ setAdminTab }) {
       // "unavailable" on mobile meant 5+ of these were silently rejecting
       // in parallel. Defaults applied here match what the fulfilled branch
       // reads, so downstream code always sees arrays/objects.
-      const [queueR, pendingR, ticketsR, todayR, capturedR, flaggedR, complaintsR, failedR, auditR, abandonedR] = await Promise.allSettled([
+      const [queueR, pendingR, ticketsR, todayR, capturedR, monthR, flaggedR, complaintsR, failedR, auditR, abandonedR] = await Promise.allSettled([
         apiFetch('/api/get-queue').then(r => r.json()).catch(e => ({ __err: String(e?.message || e), consultations: [] })),
         apiFetch('/api/prescriptions?filter=pending_count').then(r => r.json()).catch(e => ({ __err: String(e?.message || e), count: 0 })),
         apiFetch('/api/patient-support?status=new').then(r => r.json()).catch(e => ({ __err: String(e?.message || e), tickets: [] })),
         getCompleteSince(startOfDayIso, 'id, payment_amount, completed_at, patient_first_name, patient_last_name, provider_display_name').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
         getCapturedSince(startOfDayIso, 'id, payment_amount, payment_captured_at, patient_first_name, patient_last_name').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
+        getCapturedSince(startOfMonthIso, 'id, payment_amount').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
         getFlaggedNotes('id, patient_first_name, patient_last_name, created_at').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
         apiFetch('/api/complaints').then(r => r.json()).catch(e => ({ __err: String(e?.message || e), complaints: [] })),
         getPaymentPendingConsultations('id, patient_first_name, patient_last_name, payment_amount, created_at').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
@@ -3135,7 +3147,8 @@ function OverviewDashboard({ setAdminTab }) {
       if (typeof window !== 'undefined') {
         window.__overviewLoadSnapshot = [
           _snap('queue', queueR), _snap('pending', pendingR), _snap('tickets', ticketsR),
-          _snap('today', todayR), _snap('captured', capturedR), _snap('flagged', flaggedR),
+          _snap('today', todayR), _snap('captured', capturedR), _snap('month', monthR),
+          _snap('flagged', flaggedR),
           _snap('complaints', complaintsR), _snap('failed', failedR), _snap('audit', auditR),
           _snap('abandoned', abandonedR),
         ]
@@ -3149,6 +3162,7 @@ function OverviewDashboard({ setAdminTab }) {
       const tickets       = ticketsR.value?.tickets || []
       const todayConsults = todayR.value || []
       const capturedToday = capturedR.value || []
+      const capturedMonth = monthR.value || []
       const flagged       = flaggedR.value || []
       const complaints    = complaintsR.value?.complaints || []
       const failed        = failedR.value || []
@@ -3162,6 +3176,7 @@ function OverviewDashboard({ setAdminTab }) {
       // counted status='complete' consults created today, so a captured
       // but mid-notes consult showed $0 revenue (Ian 2026-10-25, 4:37 PM).
       const revenueTodayCents = capturedToday.reduce((s, c) => s + (c.payment_amount || 0), 0)
+      const revenueMonthCents = capturedMonth.reduce((s, c) => s + (c.payment_amount || 0), 0)
       const adminTickets = tickets.filter(t => !t.routing_status || t.routing_status === 'admin_inbox')
 
       // Surface per-fetch error list via fetchError banner so admin sees
@@ -3179,10 +3194,12 @@ function OverviewDashboard({ setAdminTab }) {
       // 0 — not "unavailable".
       setKpis({
         revenueToday:      revenueTodayCents,
+        revenueMonth:      revenueMonthCents,
         queueCount:        activeQueue.length,
         pendingApprovals:  pendingCount,
         unreadTickets:     adminTickets.length,
         consultsToday:     Math.max(todayConsults.length, capturedToday.length),
+        consultsMonth:     capturedMonth.length,
       })
 
       const newAlerts = []
@@ -3337,6 +3354,10 @@ function OverviewDashboard({ setAdminTab }) {
         <KPI label="Revenue today"
           value={`$${((k.revenueToday || 0) / 100).toFixed(0)}`}
           sub={`${k.consultsToday || 0} consult${(k.consultsToday || 0) === 1 ? '' : 's'}`}
+          color="#059669" />
+        <KPI label="Revenue this month"
+          value={`$${((k.revenueMonth || 0) / 100).toFixed(0)}`}
+          sub={`${k.consultsMonth || 0} consult${(k.consultsMonth || 0) === 1 ? '' : 's'} MTD`}
           color="#059669" />
         <KPI label="In queue now"
           value={k.queueCount ?? 0}
