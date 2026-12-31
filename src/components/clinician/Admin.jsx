@@ -3261,7 +3261,13 @@ function OverviewDashboard({ setAdminTab }) {
     </div>
   )
 
-  if (loading || !kpis) {
+  // Only gate on loading, NOT on kpis. If load() finishes but doesn't set
+  // kpis (e.g. a sync throw between Promise.allSettled and setKpis), gating
+  // on !kpis left the spinner running forever even though diagnostic showed
+  // every fetch returned 200. Patrick 2026-12-31 screenshot: "All idle" with
+  // all 200s and still Loading dashboard... The strip below uses (kpis || {})
+  // + "—" fallbacks, so rendering with a null kpis is safe.
+  if (loading && !kpis) {
     return (
       <>
         <ApiDiagnosticPanel />
@@ -3280,6 +3286,7 @@ function OverviewDashboard({ setAdminTab }) {
       </>
     )
   }
+  const k = kpis || { revenueToday: null, queueCount: null, pendingApprovals: null, unreadTickets: null, consultsToday: null }
 
   return (
     <>
@@ -3301,21 +3308,21 @@ function OverviewDashboard({ setAdminTab }) {
           whole strip on one missing stat. */}
       <div style={{ display:'flex', gap:'1rem', flexWrap:'wrap', marginBottom:'1rem' }}>
         <KPI label="Revenue today"
-          value={kpis.revenueToday == null ? '—' : `$${(kpis.revenueToday / 100).toFixed(0)}`}
-          sub={kpis.consultsToday == null ? 'consults today unavailable' : `${kpis.consultsToday} consult${kpis.consultsToday === 1 ? '' : 's'}`}
+          value={k.revenueToday == null ? '—' : `$${(k.revenueToday / 100).toFixed(0)}`}
+          sub={k.consultsToday == null ? 'consults today unavailable' : `${k.consultsToday} consult${k.consultsToday === 1 ? '' : 's'}`}
           color="#059669" />
         <KPI label="In queue now"
-          value={kpis.queueCount == null ? '—' : kpis.queueCount}
-          sub={kpis.queueCount == null ? 'unavailable' : kpis.queueCount ? 'Live patients waiting' : 'Empty'}
-          color={kpis.queueCount ? '#D97706' : NAVY} />
+          value={k.queueCount == null ? '—' : k.queueCount}
+          sub={k.queueCount == null ? 'unavailable' : k.queueCount ? 'Live patients waiting' : 'Empty'}
+          color={k.queueCount ? '#D97706' : NAVY} />
         <KPI label="Pending approvals"
-          value={kpis.pendingApprovals == null ? '—' : kpis.pendingApprovals}
-          sub={kpis.pendingApprovals == null ? 'unavailable' : 'Prescriptions to review'}
-          color={kpis.pendingApprovals ? '#7C3AED' : NAVY} />
+          value={k.pendingApprovals == null ? '—' : k.pendingApprovals}
+          sub={k.pendingApprovals == null ? 'unavailable' : 'Prescriptions to review'}
+          color={k.pendingApprovals ? '#7C3AED' : NAVY} />
         <KPI label="Unread tickets"
-          value={kpis.unreadTickets == null ? '—' : kpis.unreadTickets}
-          sub={kpis.unreadTickets == null ? 'unavailable' : 'Patient support inbox'}
-          color={kpis.unreadTickets ? '#F97316' : NAVY} />
+          value={k.unreadTickets == null ? '—' : k.unreadTickets}
+          sub={k.unreadTickets == null ? 'unavailable' : 'Patient support inbox'}
+          color={k.unreadTickets ? '#F97316' : NAVY} />
       </div>
 
       {/* Alerts */}
