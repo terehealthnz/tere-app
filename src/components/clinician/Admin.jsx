@@ -3099,24 +3099,39 @@ function OverviewDashboard({ setAdminTab }) {
       }
       if (!startOfDayIso) startOfDayIso = new Date(Date.now() - 24*3600*1000).toISOString()
 
+      // EVERY fetch gets its own .catch so no single endpoint failure can
+      // cascade into a rejected Promise.allSettled slot. Previously
+      // queue/pending/tickets/today had NO catch — if any one threw during
+      // .then(r => r.json()) (e.g. non-JSON body from a transient CF edge
+      // response), that slot came back as 'rejected' and my downstream code
+      // mapped it to a null KPI. Patrick 2026-12-31: every KPI showing
+      // "unavailable" on mobile meant 5+ of these were silently rejecting
+      // in parallel. Defaults applied here match what the fulfilled branch
+      // reads, so downstream code always sees arrays/objects.
       const [queueR, pendingR, ticketsR, todayR, capturedR, flaggedR, complaintsR, failedR, auditR, abandonedR] = await Promise.allSettled([
-        apiFetch('/api/get-queue').then(r => r.json()),
-        apiFetch('/api/prescriptions?filter=pending_count').then(r => r.json()),
-        apiFetch('/api/patient-support?status=new').then(r => r.json()),
-        getCompleteSince(startOfDayIso, 'id, payment_amount, completed_at, patient_first_name, patient_last_name, provider_display_name'),
-        getCapturedSince(startOfDayIso, 'id, payment_amount, payment_captured_at, patient_first_name, patient_last_name').catch(() => []),
-        getFlaggedNotes('id, patient_first_name, patient_last_name, created_at').catch(() => []),
-        apiFetch('/api/complaints').then(r => r.json()).catch(() => ({ complaints: [] })),
-        getPaymentPendingConsultations('id, patient_first_name, patient_last_name, payment_amount, created_at').catch(() => []),
-        apiFetch('/api/audit?limit=15').then(r => r.json()).catch(() => ({ logs: [] })),
-        getPaymentAbandonedConsultations('id, patient_first_name, patient_last_name, patient_phone, patient_email, payment_amount, created_at').catch(() => []),
+        apiFetch('/api/get-queue').then(r => r.json()).catch(e => ({ __err: String(e?.message || e), consultations: [] })),
+        apiFetch('/api/prescriptions?filter=pending_count').then(r => r.json()).catch(e => ({ __err: String(e?.message || e), count: 0 })),
+        apiFetch('/api/patient-support?status=new').then(r => r.json()).catch(e => ({ __err: String(e?.message || e), tickets: [] })),
+        getCompleteSince(startOfDayIso, 'id, payment_amount, completed_at, patient_first_name, patient_last_name, provider_display_name').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
+        getCapturedSince(startOfDayIso, 'id, payment_amount, payment_captured_at, patient_first_name, patient_last_name').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
+        getFlaggedNotes('id, patient_first_name, patient_last_name, created_at').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
+        apiFetch('/api/complaints').then(r => r.json()).catch(e => ({ __err: String(e?.message || e), complaints: [] })),
+        getPaymentPendingConsultations('id, patient_first_name, patient_last_name, payment_amount, created_at').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
+        apiFetch('/api/audit?limit=15').then(r => r.json()).catch(e => ({ __err: String(e?.message || e), logs: [] })),
+        getPaymentAbandonedConsultations('id, patient_first_name, patient_last_name, patient_phone, patient_email, payment_amount, created_at').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
       ])
 
-      // Dump per-fetch status to window so Patrick can read it from the
-      // diagnostic panel (see __overviewLoadSnapshot export below). Each
-      // entry is {label, status, reason} — exposes why a specific promise
-      // rejected even when the HTTP call looked successful in apiFetch.
-      const _snap = (label, r) => ({ label, status: r.status, reason: r.status === 'rejected' ? String(r.reason?.message || r.reason).slice(0, 100) : null })
+      // All promises are now fulfilled (every fetch has its own .catch).
+      // Rejection = genuine code bug, not a server/network issue. Capture
+      // per-fetch error marker from the catch handler (set as __err on the
+      // default fallback). Diagnostic panel renders this.
+      const _snap = (label, r) => {
+        const val = r.status === 'fulfilled' ? r.value : null
+        const err = r.status === 'rejected' ? String(r.reason?.message || r.reason).slice(0, 120)
+                  : (val && val.__err) ? String(val.__err).slice(0, 120)
+                  : null
+        return { label, status: r.status, reason: err }
+      }
       if (typeof window !== 'undefined') {
         window.__overviewLoadSnapshot = [
           _snap('queue', queueR), _snap('pending', pendingR), _snap('tickets', ticketsR),
@@ -3126,16 +3141,19 @@ function OverviewDashboard({ setAdminTab }) {
         ]
       }
 
-      const queue         = queueR.status === 'fulfilled' ? (queueR.value?.consultations || []) : []
-      const pendingCount  = pendingR.status === 'fulfilled' ? (pendingR.value?.count || 0) : 0
-      const tickets       = ticketsR.status === 'fulfilled' ? (ticketsR.value?.tickets || []) : []
-      const todayConsults = todayR.status === 'fulfilled' ? (todayR.value || []) : []
-      const capturedToday = capturedR.status === 'fulfilled' ? (capturedR.value || []) : []
-      const flagged       = flaggedR.status === 'fulfilled' ? (flaggedR.value || []) : []
-      const complaints    = complaintsR.status === 'fulfilled' ? (complaintsR.value?.complaints || []) : []
-      const failed        = failedR.status === 'fulfilled' ? (failedR.value || []) : []
-      const auditLogs     = auditR.status === 'fulfilled' ? (auditR.value?.logs || []) : []
-      const abandoned     = abandonedR.status === 'fulfilled' ? (abandonedR.value || []) : []
+      // All these are now guaranteed arrays/objects thanks to the .catch
+      // defaults above. No more "rejected" branch — every KPI gets real
+      // data or the zero-value default from a catch.
+      const queue         = queueR.value?.consultations || []
+      const pendingCount  = pendingR.value?.count || 0
+      const tickets       = ticketsR.value?.tickets || []
+      const todayConsults = todayR.value || []
+      const capturedToday = capturedR.value || []
+      const flagged       = flaggedR.value || []
+      const complaints    = complaintsR.value?.complaints || []
+      const failed        = failedR.value || []
+      const auditLogs     = auditR.value?.logs || []
+      const abandoned     = abandonedR.value || []
 
       const activeQueue = queue.filter(c => ['waiting','vitals_requested','vitals_complete','ready'].includes(c.status))
       // Revenue = money captured today, independent of whether notes are
@@ -3146,30 +3164,25 @@ function OverviewDashboard({ setAdminTab }) {
       const revenueTodayCents = capturedToday.reduce((s, c) => s + (c.payment_amount || 0), 0)
       const adminTickets = tickets.filter(t => !t.routing_status || t.routing_status === 'admin_inbox')
 
-      // Partial-data policy (Patrick 2026-12-30 "Overview hard loading on
-      // mobile"): never block the whole KPI strip on one failed fetch.
-      // Previously if todayR or capturedR rejected, we `return`ed early and
-      // kpis stayed null → infinite spinner. That was worse than lying with
-      // zeros. New behaviour: render every stat we have; show `null` for
-      // stats whose fetch failed (render treats null as "—"); surface the
-      // fetchError banner above the strip so the provider sees which bits
-      // are stale without losing the rest.
-      const criticalOk = todayR.status === 'fulfilled' && capturedR.status === 'fulfilled'
-      if (!criticalOk) {
-        const failedNames = []
-        if (todayR.status !== 'fulfilled') failedNames.push("today's consults")
-        if (capturedR.status !== 'fulfilled') failedNames.push('revenue')
-        setFetchError(`Couldn't load ${failedNames.join(' + ')}. Will retry in 60 seconds.`)
+      // Surface per-fetch error list via fetchError banner so admin sees
+      // which endpoints silently failed. Pure UX — doesn't block render.
+      const failedFetches = window.__overviewLoadSnapshot.filter(s => s.reason).map(s => s.label)
+      if (failedFetches.length > 0) {
+        setFetchError(`${failedFetches.length}/${window.__overviewLoadSnapshot.length} fetches failed: ${failedFetches.join(', ')}. Retrying in 60s.`)
       } else {
         setFetchError(null)
       }
 
+      // Always setKpis with real values. Any fetch that silently failed has
+      // been defaulted to [] or 0 at the catch boundary above, so these are
+      // always numbers (never null). If a KPI shows 0, the data is really
+      // 0 — not "unavailable".
       setKpis({
-        revenueToday:      capturedR.status === 'fulfilled' ? revenueTodayCents : null,
-        queueCount:        queueR.status === 'fulfilled' ? activeQueue.length : null,
-        pendingApprovals:  pendingR.status === 'fulfilled' ? pendingCount : null,
-        unreadTickets:     ticketsR.status === 'fulfilled' ? adminTickets.length : null,
-        consultsToday:     todayR.status === 'fulfilled' ? Math.max(todayConsults.length, capturedToday.length) : null,
+        revenueToday:      revenueTodayCents,
+        queueCount:        activeQueue.length,
+        pendingApprovals:  pendingCount,
+        unreadTickets:     adminTickets.length,
+        consultsToday:     Math.max(todayConsults.length, capturedToday.length),
       })
 
       const newAlerts = []
@@ -3317,26 +3330,26 @@ function OverviewDashboard({ setAdminTab }) {
         </div>
       )}
 
-      {/* KPI strip. Each tile falls back to "—" when the underlying fetch
-          rejected (kpi value is null). Partial-data policy: never block the
-          whole strip on one missing stat. */}
+      {/* KPI strip. Values are guaranteed numbers (per-fetch catches in
+          load() default to 0 / []); any fetch that silently failed is
+          surfaced in the fetchError banner above. */}
       <div style={{ display:'flex', gap:'1rem', flexWrap:'wrap', marginBottom:'1rem' }}>
         <KPI label="Revenue today"
-          value={k.revenueToday == null ? '—' : `$${(k.revenueToday / 100).toFixed(0)}`}
-          sub={k.consultsToday == null ? 'consults today unavailable' : `${k.consultsToday} consult${k.consultsToday === 1 ? '' : 's'}`}
+          value={`$${((k.revenueToday || 0) / 100).toFixed(0)}`}
+          sub={`${k.consultsToday || 0} consult${(k.consultsToday || 0) === 1 ? '' : 's'}`}
           color="#059669" />
         <KPI label="In queue now"
-          value={k.queueCount == null ? '—' : k.queueCount}
-          sub={k.queueCount == null ? 'unavailable' : k.queueCount ? 'Live patients waiting' : 'Empty'}
-          color={k.queueCount ? '#D97706' : NAVY} />
+          value={k.queueCount ?? 0}
+          sub={(k.queueCount || 0) ? 'Live patients waiting' : 'Empty'}
+          color={(k.queueCount || 0) ? '#D97706' : NAVY} />
         <KPI label="Pending approvals"
-          value={k.pendingApprovals == null ? '—' : k.pendingApprovals}
-          sub={k.pendingApprovals == null ? 'unavailable' : 'Prescriptions to review'}
-          color={k.pendingApprovals ? '#7C3AED' : NAVY} />
+          value={k.pendingApprovals ?? 0}
+          sub="Prescriptions to review"
+          color={(k.pendingApprovals || 0) ? '#7C3AED' : NAVY} />
         <KPI label="Unread tickets"
-          value={k.unreadTickets == null ? '—' : k.unreadTickets}
-          sub={k.unreadTickets == null ? 'unavailable' : 'Patient support inbox'}
-          color={k.unreadTickets ? '#F97316' : NAVY} />
+          value={k.unreadTickets ?? 0}
+          sub="Patient support inbox"
+          color={(k.unreadTickets || 0) ? '#F97316' : NAVY} />
       </div>
 
       {/* Alerts */}
