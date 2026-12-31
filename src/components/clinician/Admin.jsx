@@ -8394,6 +8394,53 @@ function InvestigatePanel({ consultationId, diag, loading }) {
   )
 }
 
+// Mobile-only recovery strip for Operations. Appears at the top of the
+// tab and surfaces a Reload button after 8s if any panel is still
+// waiting for data. Patrick 2026-12-30: "Operations page still not
+// loading on admin mobile" — spinners staying forever on 7 fan-out
+// panels. apiFetch now times out in 12s so panels eventually flip to
+// empty/error state, but if the browser itself has stalled (iOS Safari
+// background throttling, CF Zero Trust session blip) we still want a
+// one-tap escape hatch rather than making Patrick kill the tab.
+function MobileReloadStrip() {
+  const [isMobile, setIsMobile] = React.useState(() =>
+    typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
+  )
+  const [visible, setVisible] = React.useState(false)
+  React.useEffect(() => {
+    const mql = window.matchMedia('(max-width: 767px)')
+    const update = () => setIsMobile(mql.matches)
+    mql.addEventListener?.('change', update)
+    return () => mql.removeEventListener?.('change', update)
+  }, [])
+  React.useEffect(() => {
+    if (!isMobile) return
+    const t = setTimeout(() => setVisible(true), 8000)
+    return () => clearTimeout(t)
+  }, [isMobile])
+  if (!isMobile || !visible) return null
+  return (
+    <div style={{
+      background: '#FEF3C7', border: '1px solid #FDE68A', borderRadius: 12,
+      padding: '.75rem 1rem', marginBottom: '1rem',
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+      gap: '.75rem', fontSize: '.8125rem', color: '#92400E', fontWeight: 600,
+    }}>
+      <span>Panels slow to load?</span>
+      <button
+        onClick={() => window.location.reload()}
+        style={{
+          background: '#92400E', color: 'white', border: 'none',
+          padding: '6px 14px', borderRadius: 8, cursor: 'pointer',
+          fontFamily: 'Plus Jakarta Sans, sans-serif', fontWeight: 700, fontSize: '.8125rem',
+        }}
+      >
+        Reload
+      </button>
+    </div>
+  )
+}
+
 function FunnelPanel() {
   const navigate = useNavigate()
   // NZT calendar date helpers — ensures "Today" = midnight-to-midnight NZT
@@ -9523,7 +9570,7 @@ function AdminBody() {
             case 'overview':
               return <><OverviewDashboard setAdminTab={setAdminTab} /></>
             case 'operations':
-              return <><FunnelPanel /><TimingPanel /><RecallsPanel /><PendingApprovalsPanel />{WaitlistPanel}<OutstandingPrescriptions /><OutstandingReferrals /></>
+              return <><MobileReloadStrip /><FunnelPanel /><TimingPanel /><RecallsPanel /><PendingApprovalsPanel />{WaitlistPanel}<OutstandingPrescriptions /><OutstandingReferrals /></>
             case 'finance':
               return <><AnalyticsPanel /><FailedPayments /><AdminPayroll embedded /></>
             case 'team':

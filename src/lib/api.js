@@ -76,10 +76,12 @@ export async function apiFetch(path, options = {}) {
   // slow endpoint (or iOS's lower concurrent-connection cap queueing
   // requests behind a stalled one), an Admin page that fans out 10+
   // parallel calls on mount would spin forever because Promise.allSettled
-  // only resolves when every member settles. 25s is generous for every
-  // real endpoint we have; override via options.timeoutMs for long-poll
-  // / streaming callers.
-  const timeoutMs = options.timeoutMs ?? 25_000
+  // only resolves when every member settles. 25s was generous but mobile
+  // users were reporting forever-spinner on Operations with 7 panels each
+  // waiting ~25s; 12s is still comfortable for every real endpoint and
+  // flips stuck panels to their empty/error state ~2× faster. Long-poll
+  // callers can still override with options.timeoutMs.
+  const timeoutMs = options.timeoutMs ?? 12_000
   let abortCtrl = null
   let timer = null
   if (timeoutMs > 0 && typeof AbortController !== 'undefined' && !options.signal) {
