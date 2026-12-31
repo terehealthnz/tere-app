@@ -53,11 +53,20 @@ export default async function handler(req, res) {
   // The per-provider 10-min cooldown in notifyOnCallProviders still prevents
   // notification spam.
   const createdCutoffIso = new Date(Date.now() - 2 * 3600 * 1000).toISOString()
+  // 2026-12-31 (Tania Hook incident): previous filter required
+  // payment_status='captured', but Windcave capture only fires at sign-off
+  // (minutes AFTER the patient is waiting). Any patient who hits the queue
+  // with payment_status='authorised' — i.e. every patient during their
+  // wait — was being filtered out of the sweep. Combined with a missed
+  // in_waiting_room flip (vitals page skipped WaitingRoom, or tab closed),
+  // all 3 notification layers missed Tania and she sat in the queue with
+  // no provider pinged. Broaden to include 'authorised' so the sweep
+  // catches patients during the wait, not just after capture.
   const { data: stuck, error } = await supabase
     .from('consultations')
     .select('id, in_waiting_room_at, created_at, in_waiting_room')
     .eq('status', 'waiting')
-    .eq('payment_status', 'captured')
+    .in('payment_status', ['authorised', 'captured'])
     .is('on_call_sms_sent_at', null)
     .eq('is_practice', false)
     .or(`and(in_waiting_room.eq.true,in_waiting_room_at.gt.${cutoffIso}),and(in_waiting_room.eq.false,created_at.gt.${createdCutoffIso})`)
