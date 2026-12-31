@@ -3263,23 +3263,27 @@ function OverviewDashboard({ setAdminTab }) {
 
   if (loading || !kpis) {
     return (
-      <div style={{ background:'white', borderRadius:12, padding:'3rem', textAlign:'center', color:'#9CA3AF', border:'1px solid #E2E8F0' }}>
-        <div className="spinner" style={{ margin:'0 auto 1rem' }} />
-        {fetchError ? (
-          <div style={{ color:'#DC2626', fontSize:'.875rem', marginBottom:4 }}>{fetchError}</div>
-        ) : (
-          <div>Loading dashboard…</div>
-        )}
-        <button onClick={() => { setFetchError(null); setLoading(true); load() }}
-          style={{ marginTop:12, background:'#F0F9FA', border:'none', color:'#0B6E76', padding:'6px 14px', borderRadius:6, fontWeight:600, fontSize:'.8125rem', cursor:'pointer' }}>
-          Retry now
-        </button>
-      </div>
+      <>
+        <ApiDiagnosticPanel />
+        <div style={{ background:'white', borderRadius:12, padding:'3rem', textAlign:'center', color:'#9CA3AF', border:'1px solid #E2E8F0' }}>
+          <div className="spinner" style={{ margin:'0 auto 1rem' }} />
+          {fetchError ? (
+            <div style={{ color:'#DC2626', fontSize:'.875rem', marginBottom:4 }}>{fetchError}</div>
+          ) : (
+            <div>Loading dashboard…</div>
+          )}
+          <button onClick={() => { setFetchError(null); setLoading(true); load() }}
+            style={{ marginTop:12, background:'#F0F9FA', border:'none', color:'#0B6E76', padding:'6px 14px', borderRadius:6, fontWeight:600, fontSize:'.8125rem', cursor:'pointer' }}>
+            Retry now
+          </button>
+        </div>
+      </>
     )
   }
 
   return (
     <>
+      <ApiDiagnosticPanel />
       {/* NHI-first patient lookup — NZ admin only. Wrapped in isNZ() so
           the whole widget block (including the "Find patient:" label) is
           gone on terecare.com AND on tere.co.nz (AU beta — Medicare is
