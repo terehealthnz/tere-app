@@ -8450,9 +8450,16 @@ function ApiDiagnosticPanel() {
   }, [])
   if (!isMobile) return null
   const now = Date.now()
-  const entries = getApiDiag().slice().reverse().slice(0, 10)
-  const inFlight = entries.filter(e => !e.completedAt).length
-  const errored = entries.filter(e => e.state === 'error').length
+  const allEntries = getApiDiag()
+  // Show only failures + in-flight by default so Patrick sees the signal,
+  // not the noise. Successful 200s scroll off when the buffer rotates;
+  // what matters for the stuck-spinner diagnosis is which specific
+  // endpoints errored or stalled.
+  const errorsAndStalls = allEntries.filter(e => e.state === 'error' || !e.completedAt || e.status >= 400)
+  const entries = (errorsAndStalls.length > 0 ? errorsAndStalls : allEntries).slice().reverse().slice(0, 25)
+  const inFlight = allEntries.filter(e => !e.completedAt).length
+  const errored = allEntries.filter(e => e.state === 'error').length
+  const total = allEntries.length
   const headerColour = errored > 0 ? '#DC2626' : inFlight > 0 ? '#D97706' : '#059669'
   return (
     <div style={{
@@ -8463,8 +8470,8 @@ function ApiDiagnosticPanel() {
     }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '.5rem', fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: '.75rem', fontWeight: 700 }}>
         <span style={{ color: headerColour }}>
-          {inFlight > 0 ? `${inFlight} in-flight` : errored > 0 ? `${errored} failed` : 'All idle'}
-          {' · '}Mobile API diagnostic
+          {inFlight > 0 ? `${inFlight} in-flight` : errored > 0 ? `${errored} failed` : `${total} idle`}
+          {' · showing errors/stalls'}
         </span>
         <button
           onClick={() => window.location.reload()}

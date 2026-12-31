@@ -16,7 +16,7 @@ const __apiDiag = {
 }
 function diagPush(entry) {
   __apiDiag.entries.push(entry)
-  if (__apiDiag.entries.length > 20) __apiDiag.entries.shift()
+  if (__apiDiag.entries.length > 80) __apiDiag.entries.shift()
   __apiDiag.listeners.forEach(fn => { try { fn() } catch {} })
   return entry
 }
