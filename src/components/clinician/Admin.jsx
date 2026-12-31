@@ -3200,7 +3200,7 @@ function OverviewDashboard({ setAdminTab }) {
       // been defaulted to [] or 0 at the catch boundary above, so these are
       // always numbers (never null). If a KPI shows 0, the data is really
       // 0 — not "unavailable".
-      setKpis({
+      const _nextKpis = {
         revenueToday:      revenueTodayCents,
         revenueMonth:      revenueMonthCents,
         accRevenueMonth:   accRevenueMonthCents,
@@ -3210,7 +3210,35 @@ function OverviewDashboard({ setAdminTab }) {
         unreadTickets:     adminTickets.length,
         consultsToday:     Math.max(todayConsults.length, capturedToday.length),
         consultsMonth:     capturedMonth.length,
-      })
+      }
+      // Diag hook — Patrick can inspect in DevTools:
+      //   JSON.stringify(window.__kpisDebug)
+      // Shows raw counts + payment_amount sum from each array that fed
+      // setKpis, so we can see whether the computation was correct even
+      // if downstream state ended up wrong.
+      if (typeof window !== 'undefined') {
+        window.__kpisDebug = {
+          nextKpis: _nextKpis,
+          rawCounts: {
+            todayConsults: todayConsults.length,
+            capturedToday: capturedToday.length,
+            capturedMonth: capturedMonth.length,
+            accCapturedMonth: accCapturedMonth.length,
+            flagged: flagged.length,
+            complaints: complaints.length,
+            failed: failed.length,
+            auditLogs: auditLogs.length,
+            abandoned: abandoned.length,
+            queue: queue.length,
+            activeQueue: activeQueue.length,
+            tickets: tickets.length,
+            adminTickets: adminTickets.length,
+          },
+          capturedMonthSample: capturedMonth.slice(0, 3).map(r => ({ id: r?.id, payment_amount: r?.payment_amount, acc_eligible: r?.acc_eligible })),
+          computedAt: new Date().toISOString(),
+        }
+      }
+      setKpis(_nextKpis)
 
       const newAlerts = []
       // "Awaiting capture" (previously "Failed payment"). payment_pending
