@@ -3321,7 +3321,6 @@ function OverviewDashboard({ setAdminTab }) {
   if (loading && !kpis) {
     return (
       <>
-        <ApiDiagnosticPanel />
         <div style={{ background:'white', borderRadius:12, padding:'3rem', textAlign:'center', color:'#9CA3AF', border:'1px solid #E2E8F0' }}>
           <div className="spinner" style={{ margin:'0 auto 1rem' }} />
           {fetchError ? (
@@ -9703,7 +9702,7 @@ function AdminBody() {
             case 'overview':
               return <><OverviewDashboard setAdminTab={setAdminTab} /></>
             case 'operations':
-              return <><ApiDiagnosticPanel /><FunnelPanel /><TimingPanel /><RecallsPanel /><PendingApprovalsPanel />{WaitlistPanel}<OutstandingPrescriptions /><OutstandingReferrals /></>
+              return <><FunnelPanel /><TimingPanel /><RecallsPanel /><PendingApprovalsPanel />{WaitlistPanel}<OutstandingPrescriptions /><OutstandingReferrals /></>
             case 'finance':
               return <><AnalyticsPanel /><FailedPayments /><AdminPayroll embedded /></>
             case 'team':
