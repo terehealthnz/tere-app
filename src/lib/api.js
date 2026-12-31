@@ -17,11 +17,28 @@ export async function apiFetch(path, options = {}) {
   // HttpOnly `tere_session` cookie sent below via credentials:'include' is
   // resolved by _auth.js. The old x-provider-id header fallback was removed
   // once the cookie rollout stabilised (Blacklock WEB-0923-0655443636).
+  //
+  // CRITICAL: getSession() can hang indefinitely on iOS Safari when the
+  // Supabase auth IndexedDB lock is held by another tab/PWA context, or
+  // when the auth storage is corrupt. Prior to 2026-12-30, that hang
+  // blocked the whole `await` chain in apiFetch BEFORE the AbortController
+  // timeout was wired up, so the fetch never started, nothing timed out,
+  // and every panel on Operations (and any tab with fan-out requests) spun
+  // forever. Patrick 2026-12-30 "Operations page still not loading on
+  // admin mobile" — root cause.
+  //
+  // Fix: race getSession against a 1s timeout. If it doesn't resolve, skip
+  // the header and let cookie auth handle it. Cookie auth is the admin's
+  // real credential anyway (JWT header is only populated if the browser
+  // happens to have an active Supabase session in localStorage).
   if (!headers['Authorization']) {
     try {
       const { supabase } = await import('./supabase')
-      const { data } = await supabase.auth.getSession()
-      const token = data?.session?.access_token
+      const session = await Promise.race([
+        supabase.auth.getSession().then(r => r?.data?.session || null),
+        new Promise(resolve => setTimeout(() => resolve(null), 1000)),
+      ])
+      const token = session?.access_token
       if (token) headers['Authorization'] = `Bearer ${token}`
     } catch {}
   }
@@ -72,16 +89,9 @@ export async function apiFetch(path, options = {}) {
     } catch {}
   }
 
-  // Per-request timeout. Previously unbounded — on mobile Safari with a
-  // slow endpoint (or iOS's lower concurrent-connection cap queueing
-  // requests behind a stalled one), an Admin page that fans out 10+
-  // parallel calls on mount would spin forever because Promise.allSettled
-  // only resolves when every member settles. 25s was generous but mobile
-  // users were reporting forever-spinner on Operations with 7 panels each
-  // waiting ~25s; 12s is still comfortable for every real endpoint and
-  // flips stuck panels to their empty/error state ~2× faster. Long-poll
-  // callers can still override with options.timeoutMs.
-  const timeoutMs = options.timeoutMs ?? 12_000
+  // Per-request timeout. Belt-and-braces alongside the 1s getSession race
+  // above. Long-poll / streaming callers can override via options.timeoutMs.
+  const timeoutMs = options.timeoutMs ?? 25_000
   let abortCtrl = null
   let timer = null
   if (timeoutMs > 0 && typeof AbortController !== 'undefined' && !options.signal) {
