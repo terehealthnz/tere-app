@@ -3125,7 +3125,7 @@ function OverviewDashboard({ setAdminTab }) {
         apiFetch('/api/patient-support?status=new').then(r => r.json()).catch(e => ({ __err: String(e?.message || e), tickets: [] })),
         getCompleteSince(startOfDayIso, 'id, payment_amount, completed_at, patient_first_name, patient_last_name, provider_display_name').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
         getCapturedSince(startOfDayIso, 'id, payment_amount, payment_captured_at, patient_first_name, patient_last_name').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
-        getCapturedSince(startOfMonthIso, 'id, payment_amount, is_acc').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
+        getCapturedSince(startOfMonthIso, 'id, payment_amount, acc_eligible').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
         getFlaggedNotes('id, patient_first_name, patient_last_name, created_at').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
         apiFetch('/api/complaints').then(r => r.json()).catch(e => ({ __err: String(e?.message || e), complaints: [] })),
         getPaymentPendingConsultations('id, patient_first_name, patient_last_name, payment_amount, created_at').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
@@ -3177,10 +3177,13 @@ function OverviewDashboard({ setAdminTab }) {
       // but mid-notes consult showed $0 revenue (Ian 2026-10-25, 4:37 PM).
       const revenueTodayCents = capturedToday.reduce((s, c) => s + (c.payment_amount || 0), 0)
       const revenueMonthCents = capturedMonth.reduce((s, c) => s + (c.payment_amount || 0), 0)
-      // ACC subset of this-month captures. is_acc is set by the provider's
-      // ACC toggle at consult close; payment_amount for ACC is the $25 ACC
-      // rate (Vendor billing is separate via acc_invoices).
-      const accCapturedMonth = capturedMonth.filter(c => c.is_acc)
+      // ACC subset of this-month captures. acc_eligible is the real schema
+      // column ('yes' / 'no' / null) — is_acc was never migrated and the
+      // server strips it from any projection (MISSING_SCHEMA_COLUMNS in
+      // api/_consultations.js). acc_eligible='yes' marks an ACC-billed
+      // consult; payment_amount for ACC is the $25 patient portion (Vendor
+      // billing is separate via acc_invoices).
+      const accCapturedMonth = capturedMonth.filter(c => c.acc_eligible === 'yes' || c.acc_eligible === true)
       const accRevenueMonthCents = accCapturedMonth.reduce((s, c) => s + (c.payment_amount || 0), 0)
       const adminTickets = tickets.filter(t => !t.routing_status || t.routing_status === 'admin_inbox')
 
