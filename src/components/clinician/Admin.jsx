@@ -3125,7 +3125,7 @@ function OverviewDashboard({ setAdminTab }) {
         apiFetch('/api/patient-support?status=new').then(r => r.json()).catch(e => ({ __err: String(e?.message || e), tickets: [] })),
         getCompleteSince(startOfDayIso, 'id, payment_amount, completed_at, patient_first_name, patient_last_name, provider_display_name').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
         getCapturedSince(startOfDayIso, 'id, payment_amount, payment_captured_at, patient_first_name, patient_last_name').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
-        getCapturedSince(startOfMonthIso, 'id, payment_amount').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
+        getCapturedSince(startOfMonthIso, 'id, payment_amount, is_acc').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
         getFlaggedNotes('id, patient_first_name, patient_last_name, created_at').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
         apiFetch('/api/complaints').then(r => r.json()).catch(e => ({ __err: String(e?.message || e), complaints: [] })),
         getPaymentPendingConsultations('id, patient_first_name, patient_last_name, payment_amount, created_at').catch(e => { const x = []; x.__err = String(e?.message || e); return x }),
@@ -3177,6 +3177,11 @@ function OverviewDashboard({ setAdminTab }) {
       // but mid-notes consult showed $0 revenue (Ian 2026-10-25, 4:37 PM).
       const revenueTodayCents = capturedToday.reduce((s, c) => s + (c.payment_amount || 0), 0)
       const revenueMonthCents = capturedMonth.reduce((s, c) => s + (c.payment_amount || 0), 0)
+      // ACC subset of this-month captures. is_acc is set by the provider's
+      // ACC toggle at consult close; payment_amount for ACC is the $25 ACC
+      // rate (Vendor billing is separate via acc_invoices).
+      const accCapturedMonth = capturedMonth.filter(c => c.is_acc)
+      const accRevenueMonthCents = accCapturedMonth.reduce((s, c) => s + (c.payment_amount || 0), 0)
       const adminTickets = tickets.filter(t => !t.routing_status || t.routing_status === 'admin_inbox')
 
       // Surface per-fetch error list via fetchError banner so admin sees
@@ -3195,6 +3200,8 @@ function OverviewDashboard({ setAdminTab }) {
       setKpis({
         revenueToday:      revenueTodayCents,
         revenueMonth:      revenueMonthCents,
+        accRevenueMonth:   accRevenueMonthCents,
+        accConsultsMonth:  accCapturedMonth.length,
         queueCount:        activeQueue.length,
         pendingApprovals:  pendingCount,
         unreadTickets:     adminTickets.length,
@@ -3358,6 +3365,10 @@ function OverviewDashboard({ setAdminTab }) {
         <KPI label="Revenue this month"
           value={`$${((k.revenueMonth || 0) / 100).toFixed(0)}`}
           sub={`${k.consultsMonth || 0} consult${(k.consultsMonth || 0) === 1 ? '' : 's'} MTD`}
+          color="#059669" />
+        <KPI label="ACC this month"
+          value={`$${((k.accRevenueMonth || 0) / 100).toFixed(0)}`}
+          sub={`${k.accConsultsMonth || 0} ACC consult${(k.accConsultsMonth || 0) === 1 ? '' : 's'}`}
           color="#059669" />
         <KPI label="In queue now"
           value={k.queueCount ?? 0}
