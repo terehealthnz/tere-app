@@ -3112,6 +3112,20 @@ function OverviewDashboard({ setAdminTab }) {
         getPaymentAbandonedConsultations('id, patient_first_name, patient_last_name, patient_phone, patient_email, payment_amount, created_at').catch(() => []),
       ])
 
+      // Dump per-fetch status to window so Patrick can read it from the
+      // diagnostic panel (see __overviewLoadSnapshot export below). Each
+      // entry is {label, status, reason} — exposes why a specific promise
+      // rejected even when the HTTP call looked successful in apiFetch.
+      const _snap = (label, r) => ({ label, status: r.status, reason: r.status === 'rejected' ? String(r.reason?.message || r.reason).slice(0, 100) : null })
+      if (typeof window !== 'undefined') {
+        window.__overviewLoadSnapshot = [
+          _snap('queue', queueR), _snap('pending', pendingR), _snap('tickets', ticketsR),
+          _snap('today', todayR), _snap('captured', capturedR), _snap('flagged', flaggedR),
+          _snap('complaints', complaintsR), _snap('failed', failedR), _snap('audit', auditR),
+          _snap('abandoned', abandonedR),
+        ]
+      }
+
       const queue         = queueR.status === 'fulfilled' ? (queueR.value?.consultations || []) : []
       const pendingCount  = pendingR.status === 'fulfilled' ? (pendingR.value?.count || 0) : 0
       const tickets       = ticketsR.status === 'fulfilled' ? (ticketsR.value?.tickets || []) : []
@@ -8478,6 +8492,20 @@ function ApiDiagnosticPanel() {
           style={{ background: '#F3F4F6', border: 'none', padding: '4px 10px', borderRadius: 6, cursor: 'pointer', fontFamily: 'inherit', fontSize: '.6875rem', fontWeight: 700 }}
         >Reload</button>
       </div>
+      {/* Per-promise snapshot from OverviewDashboard load(). Shows which of
+          the 10 critical fetches rejected AND why — this is what we need
+          to see the Overview "all unavailable" bug. */}
+      {typeof window !== 'undefined' && window.__overviewLoadSnapshot && (
+        <div style={{ marginBottom: '.5rem', paddingBottom: '.5rem', borderBottom: '1px solid #F3F4F6' }}>
+          <div style={{ fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: '.6875rem', fontWeight: 700, color: '#6B7280', marginBottom: 4, textTransform: 'uppercase' }}>Overview load() snapshot</div>
+          {window.__overviewLoadSnapshot.map((s, i) => (
+            <div key={i} style={{ color: s.status === 'rejected' ? '#DC2626' : '#059669' }}>
+              {s.status === 'rejected' ? '✗' : '✓'} {s.label} · {s.status}
+              {s.reason ? <div style={{ color: '#6B7280', paddingLeft: '1rem' }}>→ {s.reason}</div> : null}
+            </div>
+          ))}
+        </div>
+      )}
       {entries.length === 0 && (
         <div style={{ color: '#9CA3AF' }}>No API calls yet — Operations panels mount in a moment.</div>
       )}
