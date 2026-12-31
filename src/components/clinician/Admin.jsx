@@ -3132,28 +3132,30 @@ function OverviewDashboard({ setAdminTab }) {
       const revenueTodayCents = capturedToday.reduce((s, c) => s + (c.payment_amount || 0), 0)
       const adminTickets = tickets.filter(t => !t.routing_status || t.routing_status === 'admin_inbox')
 
-      // Only overwrite kpis if the two financial fetches that drive Revenue
-      // Today + Consults Today actually succeeded. If one (or both) rejected
-      // — mobile stall, 25s timeout, Vercel cold start, whatever — keep the
-      // last-known-good kpis state rather than lying to the provider with
-      // $0. If this is the first load and the fetches failed, kpis stays
-      // null and the loading spinner stays in the KPI strip.
+      // Partial-data policy (Patrick 2026-12-30 "Overview hard loading on
+      // mobile"): never block the whole KPI strip on one failed fetch.
+      // Previously if todayR or capturedR rejected, we `return`ed early and
+      // kpis stayed null → infinite spinner. That was worse than lying with
+      // zeros. New behaviour: render every stat we have; show `null` for
+      // stats whose fetch failed (render treats null as "—"); surface the
+      // fetchError banner above the strip so the provider sees which bits
+      // are stale without losing the rest.
       const criticalOk = todayR.status === 'fulfilled' && capturedR.status === 'fulfilled'
       if (!criticalOk) {
         const failedNames = []
         if (todayR.status !== 'fulfilled') failedNames.push("today's consults")
         if (capturedR.status !== 'fulfilled') failedNames.push('revenue')
         setFetchError(`Couldn't load ${failedNames.join(' + ')}. Will retry in 60 seconds.`)
-        return
+      } else {
+        setFetchError(null)
       }
-      setFetchError(null)
 
       setKpis({
-        revenueToday:      revenueTodayCents,
-        queueCount:        activeQueue.length,
-        pendingApprovals:  pendingCount,
-        unreadTickets:     adminTickets.length,
-        consultsToday:     Math.max(todayConsults.length, capturedToday.length),
+        revenueToday:      capturedR.status === 'fulfilled' ? revenueTodayCents : null,
+        queueCount:        queueR.status === 'fulfilled' ? activeQueue.length : null,
+        pendingApprovals:  pendingR.status === 'fulfilled' ? pendingCount : null,
+        unreadTickets:     ticketsR.status === 'fulfilled' ? adminTickets.length : null,
+        consultsToday:     todayR.status === 'fulfilled' ? Math.max(todayConsults.length, capturedToday.length) : null,
       })
 
       const newAlerts = []
@@ -3290,12 +3292,26 @@ function OverviewDashboard({ setAdminTab }) {
         </div>
       )}
 
-      {/* KPI strip */}
+      {/* KPI strip. Each tile falls back to "—" when the underlying fetch
+          rejected (kpi value is null). Partial-data policy: never block the
+          whole strip on one missing stat. */}
       <div style={{ display:'flex', gap:'1rem', flexWrap:'wrap', marginBottom:'1rem' }}>
-        <KPI label="Revenue today" value={`$${(kpis.revenueToday / 100).toFixed(0)}`} sub={`${kpis.consultsToday} consult${kpis.consultsToday === 1 ? '' : 's'}`} color="#059669" />
-        <KPI label="In queue now" value={kpis.queueCount} sub={kpis.queueCount ? 'Live patients waiting' : 'Empty'} color={kpis.queueCount ? '#D97706' : NAVY} />
-        <KPI label="Pending approvals" value={kpis.pendingApprovals} sub="Prescriptions to review" color={kpis.pendingApprovals ? '#7C3AED' : NAVY} />
-        <KPI label="Unread tickets" value={kpis.unreadTickets} sub="Patient support inbox" color={kpis.unreadTickets ? '#F97316' : NAVY} />
+        <KPI label="Revenue today"
+          value={kpis.revenueToday == null ? '—' : `$${(kpis.revenueToday / 100).toFixed(0)}`}
+          sub={kpis.consultsToday == null ? 'consults today unavailable' : `${kpis.consultsToday} consult${kpis.consultsToday === 1 ? '' : 's'}`}
+          color="#059669" />
+        <KPI label="In queue now"
+          value={kpis.queueCount == null ? '—' : kpis.queueCount}
+          sub={kpis.queueCount == null ? 'unavailable' : kpis.queueCount ? 'Live patients waiting' : 'Empty'}
+          color={kpis.queueCount ? '#D97706' : NAVY} />
+        <KPI label="Pending approvals"
+          value={kpis.pendingApprovals == null ? '—' : kpis.pendingApprovals}
+          sub={kpis.pendingApprovals == null ? 'unavailable' : 'Prescriptions to review'}
+          color={kpis.pendingApprovals ? '#7C3AED' : NAVY} />
+        <KPI label="Unread tickets"
+          value={kpis.unreadTickets == null ? '—' : kpis.unreadTickets}
+          sub={kpis.unreadTickets == null ? 'unavailable' : 'Patient support inbox'}
+          color={kpis.unreadTickets ? '#F97316' : NAVY} />
       </div>
 
       {/* Alerts */}
