@@ -3392,11 +3392,11 @@ function OverviewDashboard({ setAdminTab }) {
           value={`$${((k.revenueToday || 0) / 100).toFixed(0)}`}
           sub={`${k.consultsToday || 0} consult${(k.consultsToday || 0) === 1 ? '' : 's'}`}
           color="#059669" />
-        <KPI label="Revenue this month"
+        <KPI label={`Revenue ${new Intl.DateTimeFormat('en-NZ', { timeZone: 'Pacific/Auckland', month: 'short', year: 'numeric' }).format(new Date())} (NZ)`}
           value={`$${((k.revenueMonth || 0) / 100).toFixed(0)}`}
-          sub={`${k.consultsMonth || 0} consult${(k.consultsMonth || 0) === 1 ? '' : 's'} MTD`}
+          sub={`${k.consultsMonth || 0} consult${(k.consultsMonth || 0) === 1 ? '' : 's'} MTD · NZ time`}
           color="#059669" />
-        <KPI label="ACC this month"
+        <KPI label={`ACC ${new Intl.DateTimeFormat('en-NZ', { timeZone: 'Pacific/Auckland', month: 'short', year: 'numeric' }).format(new Date())}`}
           value={`$${((k.accRevenueMonth || 0) / 100).toFixed(0)}`}
           sub={`${k.accConsultsMonth || 0} ACC consult${(k.accConsultsMonth || 0) === 1 ? '' : 's'}`}
           color="#059669" />
