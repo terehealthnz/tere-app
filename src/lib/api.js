@@ -67,11 +67,20 @@ export async function apiFetch(path, options = {}) {
 
   // JIT elevation token — attached to every request when available so the
   // server's checkElevation() gate can validate it. Falls off automatically
-  // after 5 min (see ElevationModal.getElevationToken).
+  // after 5 min (see ElevationModal.getElevationToken). Dynamic-import race
+  // added 2026-12-30 for same reason as the getSession race: on iOS Safari
+  // a chunk that stalls mid-load (CDN blip, cached-but-invalidated chunk
+  // URL) can hang an `await import(...)` indefinitely with no error, and
+  // without this race the whole apiFetch stalls before the request even
+  // leaves the browser. Elevation token is optional for most reads — skip
+  // and let the request go without it rather than blocking forever.
   if (!headers['x-elevation-token']) {
     try {
-      const { getElevationToken } = await import('../components/clinician/ElevationModal')
-      const token = getElevationToken()
+      const modOrNull = await Promise.race([
+        import('../components/clinician/ElevationModal'),
+        new Promise(resolve => setTimeout(() => resolve(null), 1000)),
+      ])
+      const token = modOrNull?.getElevationToken?.()
       if (token) headers['x-elevation-token'] = token
     } catch {}
   }
