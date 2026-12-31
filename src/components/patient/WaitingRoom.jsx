@@ -333,7 +333,22 @@ export default function WaitingRoom() {
   // or employer_paid=true, so this is safe for both flows and idempotent.
   useEffect(() => {
     if (!consultationId || consultationId.startsWith('demo')) return
-    patientUpdateConsultation(consultationId, { in_waiting_room: true, status: 'waiting' }).catch(() => {})
+    let cancelled = false
+    const attempt = async (tryNum) => {
+      try {
+        await patientUpdateConsultation(consultationId, { in_waiting_room: true, status: 'waiting' })
+      } catch (e) {
+        if (cancelled) return
+        console.error(`[WaitingRoom] in_waiting_room PATCH failed (attempt ${tryNum}):`, e?.message || e)
+        if (tryNum < 4) {
+          setTimeout(() => attempt(tryNum + 1), 500 * Math.pow(2, tryNum - 1))
+        } else {
+          console.error('[WaitingRoom] in_waiting_room PATCH exhausted retries; relying on sweep cron to catch this consult')
+        }
+      }
+    }
+    attempt(1)
+    return () => { cancelled = true }
   }, [consultationId])
 
   // Fetch created_at for the countdown + hydrate the pharmacy card from the
