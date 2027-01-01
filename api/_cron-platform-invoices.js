@@ -184,6 +184,7 @@ export async function generateAndSendPlatformInvoice({ rural_practice_id, period
       .select('id, completed_at, payment_amount, is_acc, billing_mode')
       .eq('rural_practice_id', practice.id)
       .eq('status', 'complete')
+      .eq('is_practice', false)
       .eq('billing_mode', 'practice_platform_saas')
       .gte('completed_at', bounds.startIso)
       .lt('completed_at', bounds.endIso),
@@ -191,6 +192,7 @@ export async function generateAndSendPlatformInvoice({ rural_practice_id, period
       .select('id, completed_at, payment_amount, is_acc, fee_tier, billing_mode, consultation_type, patient_first_name, patient_last_name')
       .eq('rural_practice_id', practice.id)
       .eq('status', 'complete')
+      .eq('is_practice', false)
       .eq('billing_mode', 'practice_overflow')
       .gte('completed_at', bounds.startIso)
       .lt('completed_at', bounds.endIso)

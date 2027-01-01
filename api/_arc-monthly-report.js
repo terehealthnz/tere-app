@@ -288,6 +288,7 @@ export async function generateAndSendArcReport({
     `)
     .eq('employer_id', employerId)
     .eq('status', 'complete')
+    .eq('is_practice', false)
     .gte('completed_at', bounds.startIso)
     .lt('completed_at', bounds.endIso)
     .order('completed_at', { ascending: true })
