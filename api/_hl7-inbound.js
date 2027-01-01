@@ -674,6 +674,22 @@ async function extractAndStorePdfs(supabase, messageId, parsed, obxList) {
     try { bytes = Buffer.from(data, 'base64') } catch { continue }
     if (!bytes.length) continue
 
+    // Magic-byte check: the sender declared format=PDF / encoding=BASE64 but
+    // nothing stops a compromised HL7 sender (MO cert compromise, CA chain
+    // compromise) from base64-encoding arbitrary bytes into an OBX-5 ED field.
+    // Without this check, hl7-attachments could hold HTML / JS / EXE that
+    // the provider's browser would download with a .pdf extension and a
+    // forced application/pdf Content-Type, which on older Windows / Office
+    // installs can still trigger an execution path. Pen-test 2027-01-01
+    // ING-05 follow-through. %PDF- = 0x25 0x50 0x44 0x46 0x2D.
+    if (bytes.length < 5 ||
+        bytes[0] !== 0x25 || bytes[1] !== 0x50 ||
+        bytes[2] !== 0x44 || bytes[3] !== 0x46 ||
+        bytes[4] !== 0x2D) {
+      console.error('[hl7-inbound] dropped OBX attachment: bytes do not begin with %PDF- header despite format=PDF declaration')
+      continue
+    }
+
     await ensureBucket(supabase)
     const idx = Number(field(obx, 1)) || 0
     const filename = `${messageId}_obx${idx}.pdf`

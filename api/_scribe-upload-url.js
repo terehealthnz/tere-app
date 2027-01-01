@@ -18,6 +18,7 @@
 
 import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
+import { createClient } from '@supabase/supabase-js'
 
 const REGION       = process.env.AWS_REGION || 'ap-southeast-2'
 const BUCKET       = process.env.SCRIBE_AUDIO_BUCKET
@@ -46,6 +47,39 @@ export default async function handler(req, res) {
   // provider so better to be explicit).
   if (!/^[a-zA-Z0-9_-]+$/.test(consultationId)) {
     return res.status(400).json({ error: 'invalid consultationId' })
+  }
+
+  // Ownership scope: the router enforces AUTH_REQUIRED_ROUTES + the
+  // AI_TIGHT_RATE_ROUTES per-IP rate limit, but does NOT verify that the
+  // caller is scoped to the requested consultationId. Without this check,
+  // provider A can mint presigned S3 URLs for consultation B (different
+  // provider / different patient) and write attacker-controlled audio that
+  // the transcription pipeline ingests as real consult transcript.
+  // Pen-test 2027-01-01 ING-01 follow-through.
+  //
+  // Admin + supervisor have fleet-wide access (they already see all consults
+  // in the admin surfaces); regular providers must own the consult via
+  // assigned_provider_id OR provider_id OR created_by. Patient-token path
+  // not supported here — scribe is provider-side only.
+  const actor = req.auth?.provider
+  if (!actor?.id) return res.status(401).json({ error: 'Provider session required' })
+  if (!actor.is_admin && !actor.is_supervisor) {
+    const supabase = createClient(
+      process.env.VITE_SUPABASE_URL,
+      process.env.SUPABASE_SERVICE_ROLE_KEY,
+      { auth: { autoRefreshToken: false, persistSession: false } },
+    )
+    const { data: consult } = await supabase
+      .from('consultations')
+      .select('id, assigned_provider_id, provider_id, created_by')
+      .eq('id', consultationId)
+      .maybeSingle()
+    if (!consult) return res.status(404).json({ error: 'Consultation not found' })
+    const ownsConsult = [consult.assigned_provider_id, consult.provider_id, consult.created_by]
+      .some(id => id && String(id) === String(actor.id))
+    if (!ownsConsult) {
+      return res.status(403).json({ error: 'Not authorised for this consultation' })
+    }
   }
 
   // Only accept MIME types MediaRecorder actually emits. Rejects anything that
