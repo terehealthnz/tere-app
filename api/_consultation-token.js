@@ -21,7 +21,6 @@ export default async function handler(req, res) {
 
     const { error } = await supabase.from('consultation_tokens').insert({
       consultation_id,
-      token,     // transition — remove after plaintext column drop in follow-up migration
       token_hash: tokenHash,
       expires_at,
     })
@@ -31,22 +30,17 @@ export default async function handler(req, res) {
   }
 
   if (req.method === 'GET') {
-    // Validate a token by hash. Fallback to plaintext during the migration
-    // transition window (defensive — the backfill in
-    // 2026-08-26_hash_bearer_tokens.sql should have populated token_hash
-    // for every existing row).
+    // Validate a token by hash. The plaintext-token fallback was removed
+    // 2027-01-01 (pen-test P0-02). Backfill migration
+    // 2026-08-26_hash_bearer_tokens.sql populated token_hash for every
+    // pre-existing row. The plaintext token column should also be dropped
+    // via migration 2027-01-01_drop_consultation_token_plaintext.sql.
     const { token } = req.query
     if (!token) return res.status(400).json({ error: 'token required' })
 
     const tokenHash = sha256Hex(token)
-    let { data: tokenRow, error: tokenErr } = await supabase.from('consultation_tokens')
+    const { data: tokenRow, error: tokenErr } = await supabase.from('consultation_tokens')
       .select('*').eq('token_hash', tokenHash).maybeSingle()
-    if (!tokenRow && !tokenErr?.message?.includes('does not exist')) {
-      const legacy = await supabase.from('consultation_tokens')
-        .select('*').eq('token', token).maybeSingle()
-      tokenRow = legacy.data
-      tokenErr = legacy.error
-    }
 
     if (tokenErr || !tokenRow) return res.status(404).json({ error: 'Invalid or expired link' })
     if (new Date(tokenRow.expires_at) < new Date()) return res.status(410).json({ error: 'This link has expired' })

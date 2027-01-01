@@ -40,6 +40,9 @@ export default async function handler(req, res) {
 
   const { targetProviderId, roleToAdd, minutes = 60, justification } = req.body || {}
   if (!targetProviderId) return res.status(400).json({ error: 'targetProviderId required' })
+  if (String(targetProviderId) === String(actor.id)) {
+    return res.status(403).json({ error: 'Break-glass cannot target yourself. Ask another admin to grant this role to you.' })
+  }
   if (!roleToAdd || !ALLOWED_ROLES.has(roleToAdd)) {
     return res.status(400).json({ error: `roleToAdd must be one of: ${[...ALLOWED_ROLES].join(', ')}` })
   }
