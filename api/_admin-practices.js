@@ -129,6 +129,28 @@ async function handleGet(req, res, auth) {
     }
   }
 
+  // Last-consult-ever per practice. Separate from the 30-day rollup so we
+  // can surface "seeded but never used" rows in the admin UI — a practice
+  // with 0 consults_last_30d AND null last_consult_at is a silent setup
+  // failure (receptionist never onboarded, billing_email missing, etc).
+  // Pen-test 2027-01-02 audit DR-ADM1. Pull (rural_practice_id, created_at)
+  // desc with a generous limit so the 27 seeded + future practices all land
+  // their most-recent row in the first page. Iterate once and keep first-seen.
+  const { data: lastConsultRows } = await supabase
+    .from('consultations')
+    .select('rural_practice_id, created_at')
+    .not('rural_practice_id', 'is', null)
+    .eq('is_practice', false)
+    .order('created_at', { ascending: false })
+    .limit(2000)
+
+  const lastConsultByPractice = new Map()
+  for (const row of lastConsultRows || []) {
+    if (!lastConsultByPractice.has(row.rural_practice_id)) {
+      lastConsultByPractice.set(row.rural_practice_id, row.created_at)
+    }
+  }
+
   // Last platform invoice per practice (highest billing_period_start).
   const { data: invoiceRows, error: iErr } = await supabase
     .from('platform_invoices')
@@ -168,6 +190,10 @@ async function handleGet(req, res, auth) {
       address: p.address,
       consults_last_30d: consultTotals.get(p.id) || 0,
       overflow_consults_last_30d: overflowTotals.get(p.id) || 0,
+      last_consult_at: lastConsultByPractice.get(p.id) || null,
+      days_since_last_consult: lastConsultByPractice.get(p.id)
+        ? Math.floor((Date.now() - new Date(lastConsultByPractice.get(p.id)).getTime()) / (24*60*60*1000))
+        : null,
       last_invoice_total_cents: inv ? inv.total_cents : null,
       last_invoice_status: inv ? inv.status : null,
       last_invoice_period_start: inv ? inv.billing_period_start : null,

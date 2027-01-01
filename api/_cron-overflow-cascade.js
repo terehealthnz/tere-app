@@ -51,7 +51,7 @@ export default async function handler(req, res) {
   // active queue status, and recent enough to be worth paging about.
   const { data: candidates, error } = await supabase
     .from('consultations')
-    .select('id, rural_practice_id, created_at, overflow_eligible_at')
+    .select('id, rural_practice_id, created_at, overflow_eligible_at, patient_first_name, patient_last_name')
     .not('rural_practice_id', 'is', null)
     .not('overflow_eligible_at', 'is', null)
     .lte('overflow_eligible_at', nowIso)
@@ -108,6 +108,46 @@ export default async function handler(req, res) {
       await notifyOnCallProviders({ consultationId: row.id, source: 'overflow-cascade' })
     } catch (e) {
       console.error('[cron-overflow-cascade] notifyOnCallProviders failed:', e?.message || e)
+    }
+
+    // Notify the origin practice via billing_email so receptionist staff
+    // know their queued consult has moved into the Tere pool. Before this,
+    // the practice had no visibility into overflow — patient waited longer
+    // because reception couldn't proactively chase. No PHI beyond patient
+    // initials (avoids broad-inbox PHI exposure at a non-clinical mailbox).
+    // 2027-01-02 audit DR-OVR1.
+    try {
+      const { data: practice } = await supabase
+        .from('rural_practices')
+        .select('name, billing_email, billing_contact_name')
+        .eq('id', row.rural_practice_id)
+        .maybeSingle()
+      if (practice?.billing_email) {
+        const initials = [row.patient_first_name, row.patient_last_name]
+          .filter(Boolean).map(s => String(s)[0]?.toUpperCase() || '?').join('')
+        const { sendEmail } = await import('./_email-client.js')
+        await sendEmail({
+          to: practice.billing_email,
+          subject: `Tere overflow — consult now in Tere pool (patient ${initials || 'unknown'})`,
+          text: [
+            `Kia ora${practice.billing_contact_name ? ' ' + practice.billing_contact_name : ''},`,
+            '',
+            `One of ${practice.name || 'your practice'}'s queued consults has passed its`,
+            `local queue window and is now open to the Tere on-call provider pool.`,
+            '',
+            `Patient: ${initials || '(no name recorded)'}`,
+            `Queued: ${new Date(row.created_at).toLocaleString('en-NZ', { timeZone: 'Pacific/Auckland' })}`,
+            '',
+            `You do not need to do anything — Tere will pick this up. We are telling you`,
+            `so your reception team knows the patient is being looked after and can follow`,
+            `up by phone if they want to.`,
+            '',
+            `— Tere Health`,
+          ].join('\n'),
+        })
+      }
+    } catch (e) {
+      console.error('[cron-overflow-cascade] practice email failed (non-fatal):', e?.message || e)
     }
 
     alerted++
