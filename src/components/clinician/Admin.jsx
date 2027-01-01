@@ -3385,7 +3385,6 @@ function OverviewDashboard({ setAdminTab }) {
 
   return (
     <>
-      <ApiDiagnosticPanel />
       {/* NHI-first patient lookup — NZ admin only. Wrapped in isNZ() so
           the whole widget block (including the "Find patient:" label) is
           gone on terecare.com AND on tere.co.nz (AU beta — Medicare is
