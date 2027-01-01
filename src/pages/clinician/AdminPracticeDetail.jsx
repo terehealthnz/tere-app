@@ -129,6 +129,9 @@ export default function AdminPracticeDetail() {
   const [toast, setToast] = useState(null)
   const [unassignedProviders, setUnassignedProviders] = useState([])
   const [assignOpen, setAssignOpen] = useState(false)
+  const [inviteAdminOpen, setInviteAdminOpen] = useState(false)
+  const [inviteProviderOpen, setInviteProviderOpen] = useState(false)
+  const [advancedOpen, setAdvancedOpen] = useState(false)
 
   useEffect(() => {
     if (!sessionStorage.getItem('clinicianAuth')) {
@@ -250,6 +253,18 @@ export default function AdminPracticeDetail() {
 
   const { practice, weekly, response_time_seconds, by_status_last_30d, by_hour_of_day, providers } = data
 
+  // Split the providers list into the two operational roles.
+  //
+  // - Practice administrators: non-clinical staff at the customer practice.
+  //   They see redacted activity for their practice only.
+  // - Practice GPs: the customer's own doctors handling acute triage + GP
+  //   telehealth through the Tere platform.
+  //
+  // Tere Health Acute Care workforce (is_provider + no rural_practice_id)
+  // never appears here — those are managed in Admin → Providers.
+  const practiceAdmins = providers.filter(p => p.is_practice_manager === true)
+  const practiceGPs    = providers.filter(p => p.is_practice_manager === false && p.is_provider === true)
+
   return (
     <Shell title={`Practice · ${practice.name}`}>
       {toast && (
@@ -358,39 +373,27 @@ export default function AdminPracticeDetail() {
         </div>
       </Section>
 
-      {/* Assigned providers */}
-      <Section title="Assigned providers" subtitle="Providers working as this practice's own GPs or practice managers via the overflow-gate contract.">
+      {/* Section A — Practice administrators */}
+      <Section title="Practice administrators" subtitle="Practice administrators can see activity for this practice — patient names and DOBs are redacted.">
         <div style={{ overflowX:'auto' }}>
           <table style={{ width:'100%', borderCollapse:'collapse', fontSize:'.8125rem' }}>
             <thead>
               <tr style={{ background:'#F8FAFC', color:TEAL, textAlign:'left' }}>
                 <th style={th}>Name</th>
-                <th style={th}>Role</th>
                 <th style={th}>Email</th>
                 <th style={th}>Last seen</th>
                 <th style={{ ...th, width:90 }}>Actions</th>
               </tr>
             </thead>
             <tbody>
-              {providers.length === 0 && (
-                <tr><td colSpan={5} style={{ padding:'1rem', textAlign:'center', color:GREY }}>
-                  No providers assigned yet.
+              {practiceAdmins.length === 0 && (
+                <tr><td colSpan={4} style={{ padding:'1rem', textAlign:'center', color:GREY }}>
+                  No practice administrators yet.
                 </td></tr>
               )}
-              {providers.map(p => (
+              {practiceAdmins.map(p => (
                 <tr key={p.id} style={{ borderTop:'1px solid #E2E8F0' }}>
                   <td style={td}><strong>{p.name}</strong></td>
-                  <td style={td}>
-                    {p.is_practice_manager ? (
-                      <span style={{ background:'#DBEAFE', color:'#1D4ED8', padding:'2px 8px', borderRadius:999, fontSize:'.6875rem', fontWeight:600 }}>
-                        Practice manager
-                      </span>
-                    ) : (
-                      <span style={{ background:'#D1FAE5', color:GREEN, padding:'2px 8px', borderRadius:999, fontSize:'.6875rem', fontWeight:600 }}>
-                        Provider
-                      </span>
-                    )}
-                  </td>
                   <td style={{ ...td, color:GREY }}>{p.email || '—'}</td>
                   <td style={{ ...td, color:GREY }}>{relativeTime(p.last_seen_at)}</td>
                   <td style={td}>
@@ -398,7 +401,7 @@ export default function AdminPracticeDetail() {
                       if (!confirm(`Remove ${p.name} from ${practice.name}?`)) return
                       try {
                         await handleUnassign(p.id)
-                        showToast('ok', 'Provider removed.')
+                        showToast('ok', 'Practice admin removed.')
                         load()
                       } catch (e) {
                         showToast('err', e.message, 4000)
@@ -411,11 +414,81 @@ export default function AdminPracticeDetail() {
                 </tr>
               ))}
               <tr>
-                <td colSpan={5} style={{ padding:'.75rem', borderTop:'1px solid #E2E8F0', textAlign:'right' }}>
-                  <button onClick={() => { setAssignOpen(true); loadUnassigned() }}
+                <td colSpan={4} style={{ padding:'.75rem', borderTop:'1px solid #E2E8F0', textAlign:'right' }}>
+                  <button onClick={() => setInviteAdminOpen(true)}
                     style={{ background:TEAL, color:'white', border:'none', padding:'.4rem .9rem', borderRadius:8, fontWeight:600, cursor:'pointer', fontFamily:FF, fontSize:'.8125rem' }}>
-                    + Assign provider
+                    + Invite practice admin
                   </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </Section>
+
+      {/* Section B — Practice GPs */}
+      <Section title="Practice GPs" subtitle="Practice GPs handle their own practice's acute triage and telehealth visits through the Tere platform.">
+        <div style={{ overflowX:'auto' }}>
+          <table style={{ width:'100%', borderCollapse:'collapse', fontSize:'.8125rem' }}>
+            <thead>
+              <tr style={{ background:'#F8FAFC', color:TEAL, textAlign:'left' }}>
+                <th style={th}>Name</th>
+                <th style={th}>Email</th>
+                <th style={th}>Last seen</th>
+                <th style={{ ...th, width:90 }}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {practiceGPs.length === 0 && (
+                <tr><td colSpan={4} style={{ padding:'1rem', textAlign:'center', color:GREY }}>
+                  No practice GPs yet.
+                </td></tr>
+              )}
+              {practiceGPs.map(p => (
+                <tr key={p.id} style={{ borderTop:'1px solid #E2E8F0' }}>
+                  <td style={td}><strong>{p.name}</strong></td>
+                  <td style={{ ...td, color:GREY }}>{p.email || '—'}</td>
+                  <td style={{ ...td, color:GREY }}>{relativeTime(p.last_seen_at)}</td>
+                  <td style={td}>
+                    <button onClick={async () => {
+                      if (!confirm(`Remove ${p.name} from ${practice.name}?`)) return
+                      try {
+                        await handleUnassign(p.id)
+                        showToast('ok', 'Practice GP removed.')
+                        load()
+                      } catch (e) {
+                        showToast('err', e.message, 4000)
+                      }
+                    }}
+                      style={{ background:'white', color:RED, border:'1px solid #FCA5A5', padding:'.25rem .5rem', borderRadius:6, fontWeight:600, cursor:'pointer', fontFamily:FF, fontSize:'.75rem' }}>
+                      Remove
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              <tr>
+                <td colSpan={4} style={{ padding:'.75rem', borderTop:'1px solid #E2E8F0', textAlign:'right' }}>
+                  <button onClick={() => setInviteProviderOpen(true)}
+                    style={{ background:TEAL, color:'white', border:'none', padding:'.4rem .9rem', borderRadius:8, fontWeight:600, cursor:'pointer', fontFamily:FF, fontSize:'.8125rem' }}>
+                    + Invite practice GP
+                  </button>
+                </td>
+              </tr>
+              <tr>
+                <td colSpan={4} style={{ padding:'.5rem .75rem', borderTop:'1px solid #E2E8F0', fontSize:'.75rem', color:GREY }}>
+                  <button onClick={() => setAdvancedOpen(o => !o)}
+                    style={{ background:'none', border:'none', color:TEAL, padding:0, cursor:'pointer', fontFamily:FF, fontSize:'.75rem', fontWeight:600 }}>
+                    {advancedOpen ? '▾ Advanced' : '▸ Advanced'}
+                  </button>
+                  {advancedOpen && (
+                    <div style={{ marginTop:'.5rem', display:'flex', alignItems:'center', gap:'.75rem', flexWrap:'wrap' }}>
+                      <span>Assign an existing Tere GP to backstop this practice</span>
+                      <button onClick={() => { setAssignOpen(true); loadUnassigned() }}
+                        style={{ background:'white', color:NAVY, border:'1px solid #CBD5E1', padding:'.35rem .75rem', borderRadius:6, fontWeight:600, cursor:'pointer', fontFamily:FF, fontSize:'.75rem' }}>
+                        + Assign provider
+                      </button>
+                    </div>
+                  )}
                 </td>
               </tr>
             </tbody>
@@ -428,15 +501,43 @@ export default function AdminPracticeDetail() {
           practiceName={practice.name}
           providers={unassignedProviders}
           onClose={() => setAssignOpen(false)}
-          onAssign={async (providerId, isManager) => {
+          onAssign={async (providerId) => {
             try {
-              await handleAssign(providerId, isManager)
+              await handleAssign(providerId, false)
               showToast('ok', 'Provider assigned.')
               setAssignOpen(false)
               load()
             } catch (e) {
               showToast('err', e.message, 4000)
             }
+          }}
+        />
+      )}
+
+      {inviteAdminOpen && (
+        <InvitePracticeStaffModal
+          practiceId={practice.id}
+          practiceName={practice.name}
+          role="practice_admin"
+          onClose={() => setInviteAdminOpen(false)}
+          onInvited={(email) => {
+            setInviteAdminOpen(false)
+            showToast('ok', `Invite sent to ${email}`, 3500)
+            load()
+          }}
+        />
+      )}
+
+      {inviteProviderOpen && (
+        <InvitePracticeStaffModal
+          practiceId={practice.id}
+          practiceName={practice.name}
+          role="practice_provider"
+          onClose={() => setInviteProviderOpen(false)}
+          onInvited={(email) => {
+            setInviteProviderOpen(false)
+            showToast('ok', `Invite sent to ${email}`, 3500)
+            load()
           }}
         />
       )}
@@ -489,7 +590,6 @@ function LegendRow({ items }) {
 
 function AssignModal({ practiceName, providers, onClose, onAssign }) {
   const [selected, setSelected] = useState('')
-  const [isManager, setIsManager] = useState(false)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -502,7 +602,7 @@ function AssignModal({ practiceName, providers, onClose, onAssign }) {
     if (!selected) return
     setSaving(true)
     try {
-      await onAssign(selected, isManager)
+      await onAssign(selected)
     } finally {
       setSaving(false)
     }
@@ -514,14 +614,14 @@ function AssignModal({ practiceName, providers, onClose, onAssign }) {
       <div onClick={e => e.stopPropagation()}
         style={{ background:'white', borderRadius:12, boxShadow:'0 24px 48px rgba(0,0,0,.2)', width:'100%', maxWidth:460, padding:'1.25rem 1.5rem', fontFamily:FF, color:NAVY }}>
         <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'.75rem' }}>
-          <h2 style={{ margin:0, fontSize:'1.125rem', color:TEAL }}>Assign provider to {practiceName}</h2>
+          <h2 style={{ margin:0, fontSize:'1.125rem', color:TEAL }}>Assign Tere GP to {practiceName}</h2>
           <button onClick={onClose} aria-label="Close"
             style={{ background:'none', border:'none', fontSize:'1.25rem', cursor:'pointer', color:GREY, lineHeight:1 }}>
             ×
           </button>
         </div>
         <div style={{ color:GREY, fontSize:'.75rem', marginBottom:'.75rem' }}>
-          Only providers with no existing practice attachment are listed. Re-assignment: remove them from their current practice first.
+          Backstops this practice with an existing Tere Health Acute Care GP. Only providers with no existing practice attachment are listed. Re-assignment: remove them from their current practice first.
         </div>
 
         <div style={{ marginBottom:'.75rem' }}>
@@ -547,15 +647,6 @@ function AssignModal({ practiceName, providers, onClose, onAssign }) {
           )}
         </div>
 
-        <div style={{ marginBottom:'1rem' }}>
-          <label style={{ display:'flex', gap:'.5rem', alignItems:'flex-start', fontSize:'.8125rem', color:NAVY }}>
-            <input type="checkbox" checked={isManager} onChange={e => setIsManager(e.target.checked)} />
-            <span>
-              Also make them a <strong>practice manager</strong> (can see this dashboard — not clinical access)
-            </span>
-          </label>
-        </div>
-
         <div style={{ display:'flex', gap:'.5rem', justifyContent:'flex-end' }}>
           <button type="button" onClick={onClose}
             style={{ background:'white', color:NAVY, border:'1px solid #CBD5E1', padding:'.5rem 1rem', borderRadius:8, fontWeight:600, cursor:'pointer', fontFamily:FF, fontSize:'.8125rem' }}>
@@ -566,6 +657,184 @@ function AssignModal({ practiceName, providers, onClose, onAssign }) {
             {saving ? 'Assigning…' : 'Assign'}
           </button>
         </div>
+      </div>
+    </div>
+  )
+}
+
+// InvitePracticeStaffModal
+// -----------------------------------------------------------------------------
+// Creates a NEW customer-side staff row at this practice — either a non-clinical
+// practice administrator (`role='practice_admin'`) or a practice GP
+// (`role='practice_provider'`). Posts to the shared admin-practices endpoint;
+// the server handles welcome-email + audit-log + row creation.
+//
+// Success contract: server returns 201 `{ ok, provider, initial_pin, note }`.
+// We surface `initial_pin` in a prominent copy box as a one-shot fallback in
+// case the welcome email bounces, then call `onInvited(email)` on Done.
+function InvitePracticeStaffModal({ practiceId, practiceName, role, onClose, onInvited }) {
+  const [firstName, setFirstName] = useState('')
+  const [lastName, setLastName]   = useState('')
+  const [email, setEmail]         = useState('')
+  const [saving, setSaving]       = useState(false)
+  const [err, setErr]             = useState(null)
+  const [result, setResult]       = useState(null)   // { email, initial_pin, note }
+  const [copied, setCopied]       = useState(false)
+
+  useEffect(() => {
+    function onEsc(e) { if (e.key === 'Escape') onClose() }
+    document.addEventListener('keydown', onEsc)
+    return () => document.removeEventListener('keydown', onEsc)
+  }, [onClose])
+
+  const roleLabel = role === 'practice_admin' ? 'practice admin' : 'practice GP'
+  const canSubmit = firstName.trim() && lastName.trim() && email.trim() && !saving
+
+  async function submit(e) {
+    e?.preventDefault?.()
+    if (!canSubmit) return
+    setSaving(true); setErr(null)
+    try {
+      const res = await apiFetch('/api/admin-practices', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'invite_practice_staff',
+          practice_id: practiceId,
+          first_name: firstName.trim(),
+          last_name:  lastName.trim(),
+          email:      email.trim(),
+          role,
+        }),
+      })
+      if (res.status === 201 || res.ok) {
+        const body = await res.json().catch(() => ({}))
+        setResult({ email: email.trim(), initial_pin: body.initial_pin, note: body.note })
+        return
+      }
+      if (res.status === 409) {
+        setErr('An account with this email already exists.')
+        return
+      }
+      if (res.status === 403) {
+        setErr("You don't have permission to invite staff to this practice.")
+        return
+      }
+      const body = await res.json().catch(() => ({}))
+      setErr(body.error || `HTTP ${res.status}`)
+    } catch (e2) {
+      setErr(e2.message || 'Network error')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function copyPin() {
+    if (!result?.initial_pin) return
+    try {
+      await navigator.clipboard.writeText(result.initial_pin)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {}
+  }
+
+  return (
+    <div onClick={result ? undefined : onClose}
+      style={{ position:'fixed', inset:0, background:'rgba(13,43,69,.4)', zIndex:9000, display:'flex', alignItems:'flex-start', justifyContent:'center', padding:'3rem 1rem', overflowY:'auto' }}>
+      <div onClick={e => e.stopPropagation()}
+        style={{ background:'white', borderRadius:12, boxShadow:'0 24px 48px rgba(0,0,0,.2)', width:'100%', maxWidth:460, padding:'1.25rem 1.5rem', fontFamily:FF, color:NAVY }}>
+        <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'.75rem' }}>
+          <h2 style={{ margin:0, fontSize:'1.125rem', color:TEAL }}>
+            Invite {roleLabel} to {practiceName}
+          </h2>
+          {!result && (
+            <button onClick={onClose} aria-label="Close"
+              style={{ background:'none', border:'none', fontSize:'1.25rem', cursor:'pointer', color:GREY, lineHeight:1 }}>
+              ×
+            </button>
+          )}
+        </div>
+
+        {!result ? (
+          <form onSubmit={submit}>
+            <div style={{ color:GREY, fontSize:'.75rem', marginBottom:'.75rem' }}>
+              We'll email them a welcome link. They'll be prompted to reset their password on first login.
+            </div>
+
+            <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:'.5rem', marginBottom:'.5rem' }}>
+              <label style={{ display:'block' }}>
+                <div style={{ fontSize:'.75rem', fontWeight:600, color:GREY, textTransform:'uppercase', marginBottom:'.25rem', letterSpacing:'.02em' }}>First name</div>
+                <input value={firstName} onChange={e => setFirstName(e.target.value)} required
+                  style={{ width:'100%', padding:'.5rem .625rem', fontSize:'.875rem', border:'1px solid #CBD5E1', borderRadius:6, fontFamily:FF, boxSizing:'border-box', color:NAVY }} />
+              </label>
+              <label style={{ display:'block' }}>
+                <div style={{ fontSize:'.75rem', fontWeight:600, color:GREY, textTransform:'uppercase', marginBottom:'.25rem', letterSpacing:'.02em' }}>Last name</div>
+                <input value={lastName} onChange={e => setLastName(e.target.value)} required
+                  style={{ width:'100%', padding:'.5rem .625rem', fontSize:'.875rem', border:'1px solid #CBD5E1', borderRadius:6, fontFamily:FF, boxSizing:'border-box', color:NAVY }} />
+              </label>
+            </div>
+
+            <label style={{ display:'block', marginBottom:'.75rem' }}>
+              <div style={{ fontSize:'.75rem', fontWeight:600, color:GREY, textTransform:'uppercase', marginBottom:'.25rem', letterSpacing:'.02em' }}>Email</div>
+              <input type="email" value={email} onChange={e => setEmail(e.target.value)} required
+                style={{ width:'100%', padding:'.5rem .625rem', fontSize:'.875rem', border:'1px solid #CBD5E1', borderRadius:6, fontFamily:FF, boxSizing:'border-box', color:NAVY }} />
+            </label>
+
+            {err && (
+              <div style={{ background:'#FEE2E2', color:RED, border:'1px solid #FCA5A5', padding:'.5rem .75rem', borderRadius:6, fontSize:'.8125rem', marginBottom:'.75rem' }}>
+                {err}
+              </div>
+            )}
+
+            <div style={{ display:'flex', gap:'.5rem', justifyContent:'flex-end' }}>
+              <button type="button" onClick={onClose}
+                style={{ background:'white', color:NAVY, border:'1px solid #CBD5E1', padding:'.5rem 1rem', borderRadius:8, fontWeight:600, cursor:'pointer', fontFamily:FF, fontSize:'.8125rem' }}>
+                Cancel
+              </button>
+              <button type="submit" disabled={!canSubmit}
+                style={{ background: canSubmit ? TEAL : '#CBD5E1', color:'white', border:'none', padding:'.5rem 1rem', borderRadius:8, fontWeight:600, cursor: saving ? 'wait' : (canSubmit ? 'pointer' : 'default'), fontFamily:FF, fontSize:'.8125rem' }}>
+                {saving ? 'Sending…' : 'Send invite'}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div>
+            <div style={{ background:'#F0FDF4', border:'1px solid #86EFAC', borderRadius:8, padding:'.75rem .875rem', marginBottom:'.75rem' }}>
+              <div style={{ color:GREEN, fontWeight:700, fontSize:'.875rem', marginBottom:'.25rem' }}>
+                ✓ Invite sent to {result.email}
+              </div>
+              <div style={{ color:GREEN, fontSize:'.75rem', lineHeight:1.4 }}>
+                We've also emailed them. They'll be prompted to reset on first login.
+              </div>
+            </div>
+
+            {result.initial_pin && (
+              <div style={{ background:'#FEFCE8', border:'1px solid #FDE68A', borderRadius:8, padding:'.75rem .875rem', marginBottom:'1rem' }}>
+                <div style={{ fontSize:'.6875rem', color:GREY, textTransform:'uppercase', letterSpacing:'.02em', fontWeight:700, marginBottom:'.4rem' }}>
+                  Initial password (one-shot backup)
+                </div>
+                <div style={{ display:'flex', gap:'.5rem', alignItems:'center', flexWrap:'wrap' }}>
+                  <code style={{ background:'white', padding:'.4rem .625rem', borderRadius:6, fontSize:'1rem', fontWeight:700, letterSpacing:'.15em', color:NAVY, fontFamily:'ui-monospace, Menlo, monospace' }}>
+                    {result.initial_pin}
+                  </code>
+                  <button type="button" onClick={copyPin}
+                    style={{ background:'white', color:NAVY, border:'1px solid #CBD5E1', padding:'.35rem .65rem', borderRadius:6, fontWeight:600, cursor:'pointer', fontFamily:FF, fontSize:'.75rem' }}>
+                    {copied ? '✓ Copied' : 'Copy'}
+                  </button>
+                </div>
+                <div style={{ fontSize:'.6875rem', color:GREY, marginTop:'.4rem' }}>
+                  Share securely only if the welcome email bounces. This password won't be shown again.
+                </div>
+              </div>
+            )}
+
+            <div style={{ display:'flex', gap:'.5rem', justifyContent:'flex-end' }}>
+              <button type="button" onClick={() => onInvited(result.email)}
+                style={{ background:TEAL, color:'white', border:'none', padding:'.5rem 1rem', borderRadius:8, fontWeight:600, cursor:'pointer', fontFamily:FF, fontSize:'.8125rem' }}>
+                Done
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   )

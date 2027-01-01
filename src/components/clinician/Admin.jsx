@@ -3755,6 +3755,7 @@ function RecordForwardPanel() {
 }
 
 function ProvidersPanel() {
+  const navigate = useNavigate()
   const [providers, setProviders] = React.useState([])
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(null)
@@ -3790,7 +3791,11 @@ function ProvidersPanel() {
       const res = await apiFetch('/api/providers?filter=admin-manage')
       if (!res.ok) throw new Error('load-failed')
       const { providers } = await res.json()
-      setProviders(providers || [])
+      // Client-side filter: this panel is the Tere Health Acute Care workforce
+      // view. Customer-side practice staff (rural_practice_id set) are managed
+      // from Admin → Practices → detail page, not here.
+      const acuteCareWorkforce = (providers || []).filter(p => !p.rural_practice_id)
+      setProviders(acuteCareWorkforce)
     } catch { setProviders([]) }
     setLoading(false)
   }
@@ -3810,7 +3815,7 @@ function ProvidersPanel() {
 
   return (
     <div style={card}>
-      <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:'1.25rem' }}>
+      <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:'.5rem' }}>
         <div>
           <div style={{ fontSize:'1rem', fontWeight:700, color:'#0D2B45', marginBottom:'.25rem' }}>Providers</div>
           <div style={{ fontSize:'.875rem', color:'#6B7280' }}>Manage clinician availability and access</div>
@@ -3819,6 +3824,17 @@ function ProvidersPanel() {
           <button onClick={() => setAddOpen(true)} style={{ background:'#0B6E76', border:'none', color:'white', padding:'6px 14px', borderRadius:6, cursor:'pointer', fontSize:'.8125rem', fontWeight:700 }}>+ Add provider</button>
           <button onClick={load} style={{ background:'#F0F9FA', border:'none', color:'#0B6E76', padding:'6px 12px', borderRadius:6, cursor:'pointer', fontSize:'.8125rem', fontWeight:600 }}>↻ Refresh</button>
         </div>
+      </div>
+      {/* Scope hint: this panel lists the Tere Health Acute Care workforce only.
+          Customer-side practice staff (rural_practice_id set) are managed on the
+          individual practice detail page. */}
+      <div style={{ fontSize:'.8125rem', color:'#6B7280', marginBottom:'1rem', padding:'.5rem .75rem', background:'#F8FAFC', border:'1px solid #E2E8F0', borderRadius:6 }}>
+        Tere Health Acute Care workforce only. Practice staff are managed from the individual practice page.
+        {' '}
+        <button onClick={() => navigate('/clinician/admin/practices')}
+          style={{ background:'none', border:'none', color:'#0B6E76', padding:0, cursor:'pointer', fontSize:'.8125rem', fontWeight:600, textDecoration:'underline', fontFamily:'inherit' }}>
+          → View practices
+        </button>
       </div>
       {createdNotice && (
         <div style={{ background:'#F0FDF4', border:'1px solid #86EFAC', borderRadius:8, padding:'.875rem 1rem', marginBottom:'1rem', fontSize:'.875rem' }}>

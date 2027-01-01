@@ -135,8 +135,16 @@ export default function PracticeAdmin() {
   const [summary, setSummary]     = useState(null)
   const [consults, setConsults]   = useState([])
   const [team, setTeam]           = useState([])
+  const [inviteRole, setInviteRole] = useState(null) // null | 'practice_admin' | 'practice_provider'
+  const [toast, setToast] = useState(null)
+  const [reloadTick, setReloadTick] = useState(0)
 
   const handleSignOut = () => { providerLogout(); navigate('/clinician') }
+
+  function showToast(text, ms = 3000) {
+    setToast(text)
+    setTimeout(() => setToast(null), ms)
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -178,7 +186,7 @@ export default function PracticeAdmin() {
     }
     boot()
     return () => { cancelled = true }
-  }, [])
+  }, [reloadTick])
 
   // Gate-denied view: bounce to sign out only. Deliberately not a noisy
   // "you're not authorised, contact admin" page — an admin who also has
@@ -208,8 +216,28 @@ export default function PracticeAdmin() {
     ? ((l30.overflowed / l30.total) * 100).toFixed(1)
     : null
 
+  const practiceIdForInvite = summary?.practice?.id || null
+
   return (
     <div style={{ minHeight: '100dvh', background: '#F0F2F5', fontFamily: FF }}>
+      {toast && (
+        <div style={{ position: 'fixed', top: 16, right: 16, zIndex: 9999, background: '#D1FAE5', color: GREEN, padding: '.5rem 1rem', borderRadius: 8, fontSize: '.875rem', fontWeight: 600 }}>
+          {toast}
+        </div>
+      )}
+      {inviteRole && practiceIdForInvite && (
+        <PracticeAdminInviteModal
+          practiceId={practiceIdForInvite}
+          practiceName={summary?.practice?.name || 'your practice'}
+          role={inviteRole}
+          onClose={() => setInviteRole(null)}
+          onInvited={(email) => {
+            setInviteRole(null)
+            showToast(`Invite sent to ${email}`)
+            setReloadTick(t => t + 1)
+          }}
+        />
+      )}
       <nav style={{
         background: NAVY,
         padding: '.875rem 1.5rem',
@@ -329,7 +357,21 @@ export default function PracticeAdmin() {
               )}
             </Section>
 
-            <Section title={`Your team${team.length ? ` (${team.length})` : ''}`}>
+            <Section
+              title={`Your team${team.length ? ` (${team.length})` : ''}`}
+              right={
+                <div style={{ display: 'flex', gap: '.5rem', flexWrap: 'wrap' }}>
+                  <button onClick={() => setInviteRole('practice_admin')}
+                    style={{ background: TEAL, color: 'white', border: 'none', borderRadius: 6, padding: '.4rem .75rem', fontWeight: 600, cursor: 'pointer', fontFamily: FF, fontSize: '.75rem' }}>
+                    + Invite practice admin
+                  </button>
+                  <button onClick={() => setInviteRole('practice_provider')}
+                    style={{ background: TEAL, color: 'white', border: 'none', borderRadius: 6, padding: '.4rem .75rem', fontWeight: 600, cursor: 'pointer', fontFamily: FF, fontSize: '.75rem' }}>
+                    + Invite practice GP
+                  </button>
+                </div>
+              }
+            >
               {team.length === 0 ? (
                 <div style={{ padding: '.5rem 0', fontSize: '.875rem', color: GREY }}>
                   No team members on file.
@@ -338,6 +380,12 @@ export default function PracticeAdmin() {
                 <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
                   {team.map((p, i) => {
                     const name = `${p.first_name || ''} ${p.last_name || ''}`.trim() || '—'
+                    // Role pill: blue for practice admin (non-clinical management),
+                    // green for practice GP (clinical). Mirrors the AdminPracticeDetail
+                    // pill treatment so admins and managers see the same visual
+                    // vocabulary across the two surfaces.
+                    const isAdminRow = p.is_practice_manager === true
+                    const isProviderRow = p.is_provider === true && !isAdminRow
                     return (
                       <li key={i} style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '.75rem', padding: '.625rem 0', borderTop: i === 0 ? 'none' : `1px solid ${BORDER}` }}>
                         <div style={{ minWidth: 0 }}>
@@ -348,8 +396,20 @@ export default function PracticeAdmin() {
                             {roleLabel(p)}
                           </div>
                         </div>
-                        <div style={{ fontSize: '.75rem', color: GREY, whiteSpace: 'nowrap' }}>
-                          last active {fmtLastSeen(p.last_seen_at)}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '.5rem', flexShrink: 0 }}>
+                          {isAdminRow && (
+                            <span style={{ background: '#DBEAFE', color: '#1D4ED8', padding: '2px 8px', borderRadius: 999, fontSize: '.6875rem', fontWeight: 700 }}>
+                              Practice admin
+                            </span>
+                          )}
+                          {isProviderRow && (
+                            <span style={{ background: '#D1FAE5', color: GREEN, padding: '2px 8px', borderRadius: 999, fontSize: '.6875rem', fontWeight: 700 }}>
+                              Practice GP
+                            </span>
+                          )}
+                          <div style={{ fontSize: '.75rem', color: GREY, whiteSpace: 'nowrap' }}>
+                            last active {fmtLastSeen(p.last_seen_at)}
+                          </div>
                         </div>
                       </li>
                     )
@@ -358,6 +418,181 @@ export default function PracticeAdmin() {
               )}
             </Section>
           </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// PracticeAdminInviteModal
+// -----------------------------------------------------------------------------
+// Self-service invite modal for a practice manager. Posts to the same shared
+// admin-practices endpoint used by AdminPracticeDetail; the server's authz
+// check is responsible for rejecting (403) if the session isn't actually
+// scoped to this practice. No client-side gate beyond the existing
+// PracticeAdmin session gate — the server is authoritative.
+function PracticeAdminInviteModal({ practiceId, practiceName, role, onClose, onInvited }) {
+  const [firstName, setFirstName] = useState('')
+  const [lastName, setLastName]   = useState('')
+  const [email, setEmail]         = useState('')
+  const [saving, setSaving]       = useState(false)
+  const [err, setErr]             = useState(null)
+  const [result, setResult]       = useState(null)
+  const [copied, setCopied]       = useState(false)
+
+  useEffect(() => {
+    function onEsc(e) { if (e.key === 'Escape') onClose() }
+    document.addEventListener('keydown', onEsc)
+    return () => document.removeEventListener('keydown', onEsc)
+  }, [onClose])
+
+  const roleText = role === 'practice_admin' ? 'practice admin' : 'practice GP'
+  const canSubmit = firstName.trim() && lastName.trim() && email.trim() && !saving
+
+  async function submit(e) {
+    e?.preventDefault?.()
+    if (!canSubmit) return
+    setSaving(true); setErr(null)
+    try {
+      const res = await apiFetch('/api/admin-practices', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'invite_practice_staff',
+          practice_id: practiceId,
+          first_name: firstName.trim(),
+          last_name:  lastName.trim(),
+          email:      email.trim(),
+          role,
+        }),
+      })
+      if (res.status === 201 || res.ok) {
+        const body = await res.json().catch(() => ({}))
+        setResult({ email: email.trim(), initial_pin: body.initial_pin })
+        return
+      }
+      if (res.status === 409) {
+        setErr('An account with this email already exists.')
+        return
+      }
+      if (res.status === 403) {
+        setErr("You don't have permission to invite staff to this practice.")
+        return
+      }
+      const body = await res.json().catch(() => ({}))
+      setErr(body.error || `HTTP ${res.status}`)
+    } catch (e2) {
+      setErr(e2.message || 'Network error')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function copyPin() {
+    if (!result?.initial_pin) return
+    try {
+      await navigator.clipboard.writeText(result.initial_pin)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {}
+  }
+
+  return (
+    <div onClick={result ? undefined : onClose}
+      style={{ position: 'fixed', inset: 0, background: 'rgba(13,43,69,.4)', zIndex: 9000, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '3rem 1rem', overflowY: 'auto' }}>
+      <div onClick={e => e.stopPropagation()}
+        style={{ background: 'white', borderRadius: 12, boxShadow: '0 24px 48px rgba(0,0,0,.2)', width: '100%', maxWidth: 460, padding: '1.25rem 1.5rem', fontFamily: FF, color: NAVY }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '.75rem' }}>
+          <h2 style={{ margin: 0, fontSize: '1.125rem', color: TEAL }}>
+            Invite {roleText} to {practiceName}
+          </h2>
+          {!result && (
+            <button onClick={onClose} aria-label="Close"
+              style={{ background: 'none', border: 'none', fontSize: '1.25rem', cursor: 'pointer', color: GREY, lineHeight: 1 }}>
+              ×
+            </button>
+          )}
+        </div>
+
+        {!result ? (
+          <form onSubmit={submit}>
+            <div style={{ color: GREY, fontSize: '.75rem', marginBottom: '.75rem' }}>
+              We'll email them a welcome link. They'll be prompted to reset their password on first login.
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '.5rem', marginBottom: '.5rem' }}>
+              <label>
+                <div style={{ fontSize: '.75rem', fontWeight: 600, color: GREY, textTransform: 'uppercase', marginBottom: '.25rem', letterSpacing: '.02em' }}>First name</div>
+                <input value={firstName} onChange={e => setFirstName(e.target.value)} required
+                  style={{ width: '100%', padding: '.5rem .625rem', fontSize: '.875rem', border: `1px solid ${BORDER}`, borderRadius: 6, fontFamily: FF, boxSizing: 'border-box', color: NAVY }} />
+              </label>
+              <label>
+                <div style={{ fontSize: '.75rem', fontWeight: 600, color: GREY, textTransform: 'uppercase', marginBottom: '.25rem', letterSpacing: '.02em' }}>Last name</div>
+                <input value={lastName} onChange={e => setLastName(e.target.value)} required
+                  style={{ width: '100%', padding: '.5rem .625rem', fontSize: '.875rem', border: `1px solid ${BORDER}`, borderRadius: 6, fontFamily: FF, boxSizing: 'border-box', color: NAVY }} />
+              </label>
+            </div>
+
+            <label style={{ display: 'block', marginBottom: '.75rem' }}>
+              <div style={{ fontSize: '.75rem', fontWeight: 600, color: GREY, textTransform: 'uppercase', marginBottom: '.25rem', letterSpacing: '.02em' }}>Email</div>
+              <input type="email" value={email} onChange={e => setEmail(e.target.value)} required
+                style={{ width: '100%', padding: '.5rem .625rem', fontSize: '.875rem', border: `1px solid ${BORDER}`, borderRadius: 6, fontFamily: FF, boxSizing: 'border-box', color: NAVY }} />
+            </label>
+
+            {err && (
+              <div style={{ background: '#FEE2E2', color: RED, border: '1px solid #FCA5A5', padding: '.5rem .75rem', borderRadius: 6, fontSize: '.8125rem', marginBottom: '.75rem' }}>
+                {err}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: '.5rem', justifyContent: 'flex-end' }}>
+              <button type="button" onClick={onClose}
+                style={{ background: 'white', color: NAVY, border: `1px solid ${BORDER}`, padding: '.5rem 1rem', borderRadius: 8, fontWeight: 600, cursor: 'pointer', fontFamily: FF, fontSize: '.8125rem' }}>
+                Cancel
+              </button>
+              <button type="submit" disabled={!canSubmit}
+                style={{ background: canSubmit ? TEAL : '#CBD5E1', color: 'white', border: 'none', padding: '.5rem 1rem', borderRadius: 8, fontWeight: 600, cursor: saving ? 'wait' : (canSubmit ? 'pointer' : 'default'), fontFamily: FF, fontSize: '.8125rem' }}>
+                {saving ? 'Sending…' : 'Send invite'}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div>
+            <div style={{ background: '#F0FDF4', border: '1px solid #86EFAC', borderRadius: 8, padding: '.75rem .875rem', marginBottom: '.75rem' }}>
+              <div style={{ color: GREEN, fontWeight: 700, fontSize: '.875rem', marginBottom: '.25rem' }}>
+                ✓ Invite sent to {result.email}
+              </div>
+              <div style={{ color: GREEN, fontSize: '.75rem', lineHeight: 1.4 }}>
+                We've also emailed them. They'll be prompted to reset on first login.
+              </div>
+            </div>
+
+            {result.initial_pin && (
+              <div style={{ background: '#FEFCE8', border: '1px solid #FDE68A', borderRadius: 8, padding: '.75rem .875rem', marginBottom: '1rem' }}>
+                <div style={{ fontSize: '.6875rem', color: GREY, textTransform: 'uppercase', letterSpacing: '.02em', fontWeight: 700, marginBottom: '.4rem' }}>
+                  Initial password (one-shot backup)
+                </div>
+                <div style={{ display: 'flex', gap: '.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <code style={{ background: 'white', padding: '.4rem .625rem', borderRadius: 6, fontSize: '1rem', fontWeight: 700, letterSpacing: '.15em', color: NAVY, fontFamily: 'ui-monospace, Menlo, monospace' }}>
+                    {result.initial_pin}
+                  </code>
+                  <button type="button" onClick={copyPin}
+                    style={{ background: 'white', color: NAVY, border: `1px solid ${BORDER}`, padding: '.35rem .65rem', borderRadius: 6, fontWeight: 600, cursor: 'pointer', fontFamily: FF, fontSize: '.75rem' }}>
+                    {copied ? '✓ Copied' : 'Copy'}
+                  </button>
+                </div>
+                <div style={{ fontSize: '.6875rem', color: GREY, marginTop: '.4rem' }}>
+                  Share securely only if the welcome email bounces. This password won't be shown again.
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: '.5rem', justifyContent: 'flex-end' }}>
+              <button type="button" onClick={() => onInvited(result.email)}
+                style={{ background: TEAL, color: 'white', border: 'none', padding: '.5rem 1rem', borderRadius: 8, fontWeight: 600, cursor: 'pointer', fontFamily: FF, fontSize: '.8125rem' }}>
+                Done
+              </button>
+            </div>
+          </div>
         )}
       </div>
     </div>

@@ -28,7 +28,9 @@
 // trigger — see supabase/2026-08-04_audit_logs_schema_reconcile.sql).
 
 import { createClient } from '@supabase/supabase-js'
+import bcrypt from 'bcryptjs'
 import { guardProvider } from './_auth.js'
+import { sendEmail, hasEmailProvider } from './_email-client.js'
 
 function admin() {
   return createClient(
@@ -90,14 +92,30 @@ function makeAccessCode() {
 export default async function handler(req, res) {
   const auth = await guardProvider(req, res)
   if (!auth) return
-  if (!auth.provider?.is_admin) return res.status(403).json({ error: 'Admin only' })
 
+  // Per-action authz below. Most actions here are Tere-admin-only (fleet
+  // list/create/update, access-code rotation, pulling any practice's detail).
+  // invite_practice_staff is tiered — PHO coordinators + practice managers
+  // can onboard staff for practices they already own — so its handler asserts
+  // its own scope. Keep the global gate OFF and let each handler enforce.
   if (req.method === 'GET') return handleGet(req, res, auth)
   if (req.method === 'POST') return handlePost(req, res, auth)
   return res.status(405).json({ error: 'Method not allowed' })
 }
 
+// Shared Tere-admin guard — used by every action that operates on the full
+// practice fleet or another PHO's data. Returns true if allowed, false if
+// handler should stop (response already sent).
+function requireTereAdmin(res, auth) {
+  if (!auth.provider?.is_admin) {
+    res.status(403).json({ error: 'Admin only' })
+    return false
+  }
+  return true
+}
+
 async function handleGet(req, res, auth) {
+  if (!requireTereAdmin(res, auth)) return
   const action = (req.query?.action || '').toString()
   if (action === 'detail') return handleDetail(req, res, auth)
   if (action !== 'list') return res.status(400).json({ error: 'action=list or action=detail required' })
@@ -230,12 +248,35 @@ async function handlePost(req, res, auth) {
   }
 
   const action = (body.action || req.query?.action || '').toString()
-  if (action === 'update') return handleUpdate(req, res, auth, body)
-  if (action === 'create') return handleCreate(req, res, auth, body)
-  if (action === 'rotate_access_code') return handleRotateCode(req, res, auth, body)
-  if (action === 'assign_provider') return handleAssignProvider(req, res, auth, body)
-  if (action === 'unassign_provider') return handleUnassignProvider(req, res, auth, body)
-  return res.status(400).json({ error: 'Unknown action. Use update, create, rotate_access_code, assign_provider, or unassign_provider.' })
+
+  // Tere-admin-only mutations (operate across the whole fleet, touch billing
+  // config, or assign providers from the global Tere pool).
+  if (action === 'update') {
+    if (!requireTereAdmin(res, auth)) return
+    return handleUpdate(req, res, auth, body)
+  }
+  if (action === 'create') {
+    if (!requireTereAdmin(res, auth)) return
+    return handleCreate(req, res, auth, body)
+  }
+  if (action === 'rotate_access_code') {
+    if (!requireTereAdmin(res, auth)) return
+    return handleRotateCode(req, res, auth, body)
+  }
+  if (action === 'assign_provider') {
+    if (!requireTereAdmin(res, auth)) return
+    return handleAssignProvider(req, res, auth, body)
+  }
+  if (action === 'unassign_provider') {
+    if (!requireTereAdmin(res, auth)) return
+    return handleUnassignProvider(req, res, auth, body)
+  }
+
+  // Tiered: Tere admin OR PHO coordinator OR practice manager — scope checks
+  // live inside the handler since they depend on the target practice's PHO.
+  if (action === 'invite_practice_staff') return handleInvitePracticeStaff(req, res, auth, body)
+
+  return res.status(400).json({ error: 'Unknown action. Use update, create, rotate_access_code, assign_provider, unassign_provider, or invite_practice_staff.' })
 }
 
 async function handleUpdate(req, res, auth, body) {
@@ -738,4 +779,182 @@ async function handleUnassignProvider(req, res, auth, body) {
   } catch { /* best-effort */ }
 
   return res.status(200).json({ ok: true, practice_id: practiceId, provider_id: providerId })
+}
+
+// ─── invite_practice_staff ──────────────────────────────────────────────
+//
+// Shared onboarding path for the customer side of the platform. Creates a
+// providers row with flags that scope the account to a single rural_practice
+// and NEVER to the Tere Health Acute Care clinician pool.
+//
+// Body:
+//   practice_id   uuid (required)
+//   first_name    string (required)
+//   last_name     string (required)
+//   email         string (required, unique across providers)
+//   role          'practice_admin' | 'practice_provider' (required)
+//
+// Authz (layered, first match wins):
+//   1. Tere admin (is_admin=true)                                → any practice
+//   2. PHO coordinator whose pho_contract_id == practice.pho_contract_id
+//   3. Practice admin (is_practice_manager=true) whose rural_practice_id
+//      == target practice_id
+async function handleInvitePracticeStaff(req, res, auth, body) {
+  const practiceId = String(body.practice_id || '').trim()
+  const firstName  = String(body.first_name || '').trim()
+  const lastName   = String(body.last_name || '').trim()
+  const email      = String(body.email || '').trim().toLowerCase()
+  const role       = String(body.role || '').trim()
+
+  if (!practiceId)                  return res.status(400).json({ error: 'practice_id required' })
+  if (!firstName || !lastName)      return res.status(400).json({ error: 'first_name and last_name required' })
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ error: 'valid email required' })
+  }
+  if (role !== 'practice_admin' && role !== 'practice_provider') {
+    return res.status(400).json({ error: "role must be 'practice_admin' or 'practice_provider'" })
+  }
+
+  const supabase = admin()
+
+  const { data: practice, error: pErr } = await supabase
+    .from('rural_practices')
+    .select('id, name, slug, pho_contract_id')
+    .eq('id', practiceId)
+    .maybeSingle()
+  if (pErr) return res.status(500).json({ error: pErr.message })
+  if (!practice) return res.status(404).json({ error: 'Practice not found' })
+
+  const actor = auth.provider
+  let authzTier = null
+  if (actor.is_admin) {
+    authzTier = 'tere_admin'
+  } else if (actor.is_pho_coordinator && actor.pho_contract_id && actor.pho_contract_id === practice.pho_contract_id) {
+    authzTier = 'pho_coordinator'
+  } else if (actor.is_practice_manager && actor.rural_practice_id && actor.rural_practice_id === practice.id) {
+    authzTier = 'practice_manager'
+  }
+  if (!authzTier) {
+    return res.status(403).json({ error: 'Not authorised to invite staff to this practice' })
+  }
+
+  const { data: existing, error: exErr } = await supabase
+    .from('providers')
+    .select('id, email, is_active, rural_practice_id')
+    .ilike('email', email)
+    .maybeSingle()
+  if (exErr) return res.status(500).json({ error: exErr.message })
+  if (existing) {
+    return res.status(409).json({
+      error: 'A provider with that email already exists.',
+      existing_provider_id: existing.id,
+    })
+  }
+
+  // Temp PIN — 8 digits, readable over the phone. Never usable directly
+  // (must_change_password=TRUE forces reset), but bcrypt-hashed because login
+  // still validates the match before allowing the "must change" redirect.
+  const initialPin = String(Math.floor(10000000 + Math.random() * 90000000))
+  const pinHash = await bcrypt.hash(initialPin, 12)
+
+  const row = {
+    first_name: firstName,
+    last_name:  lastName,
+    email,
+    pin_hash: pinHash,
+    must_change_password: true,
+    is_active:  true,
+    // Hard delineation: practice staff are NEVER in the Tere Health Acute
+    // Care workforce — no Tere-admin, supervisor, or signer role.
+    is_admin: false,
+    is_supervisor: false,
+    is_billing_admin: false,
+    is_authorised_signer: false,
+    is_provider: role === 'practice_provider',
+    is_practice_manager: role === 'practice_admin',
+    is_external_practice_gp: role === 'practice_provider',
+    rural_practice_id: practice.id,
+    // Practice providers do clinical work (prescribe / refer at their scope).
+    // Practice admins do not.
+    can_prescribe: role === 'practice_provider',
+    can_refer:     role === 'practice_provider',
+    can_acc:       role === 'practice_provider',
+    mfa_enabled: false,
+  }
+
+  const { data: created, error: insErr } = await supabase
+    .from('providers')
+    .insert(row)
+    .select('id, first_name, last_name, email, is_practice_manager, is_provider, is_external_practice_gp, rural_practice_id')
+    .maybeSingle()
+  if (insErr) { console.error('[admin-practices] invite insert failed:', insErr); return res.status(500).json({ error: 'Server error' }) }
+
+  try {
+    await supabase.from('audit_logs').insert({
+      event_type: role === 'practice_admin' ? 'practice_admin_invited' : 'practice_provider_invited',
+      provider_id: actor.id,
+      resource_type: 'provider',
+      resource_id: created.id,
+      metadata: {
+        practice_id: practice.id,
+        practice_name: practice.name,
+        pho_contract_id: practice.pho_contract_id,
+        authz_tier: authzTier,
+        target_email: email,
+      },
+    })
+  } catch { /* best-effort */ }
+
+  sendPracticeStaffWelcomeEmail(created, initialPin, practice, role).catch(() => {})
+
+  return res.status(201).json({
+    ok: true,
+    provider: created,
+    initial_pin: initialPin,
+    note: 'Temp password returned once — share out-of-band if the welcome email bounces. Invitee must reset on first login.',
+  })
+}
+
+// Practice-staff welcome email — lean copy, no MCNZ / HPI-CPN / prescribing
+// steps (those belong to the Tere Health Acute Care clinician onboarding).
+// Fire-and-forget; the temp PIN is also returned in the POST response so
+// admin can share out-of-band if email delivery fails.
+async function sendPracticeStaffWelcomeEmail(provider, initialPin, practice, role) {
+  if (!hasEmailProvider()) return
+  if (!provider?.email || !initialPin) return
+  const roleLabel = role === 'practice_admin' ? 'practice administrator' : 'practice GP'
+  const loginUrl = 'https://terehealth.co.nz/clinician'
+  try {
+    await sendEmail({
+      from:    'Tere Health <hello@terehealth.co.nz>',
+      replyTo: 'terehealthnz@gmail.com',
+      to:      provider.email,
+      subject: `Your ${practice.name} account on Tere is ready`,
+      html: `
+        <div style="font-family:system-ui,-apple-system,sans-serif;max-width:560px;margin:0 auto;color:#111827;line-height:1.55">
+          <p style="font-size:1.05rem">Kia ora ${escHtml(provider.first_name || 'there')},</p>
+          <p>You've been set up as a <strong>${roleLabel}</strong> for <strong>${escHtml(practice.name)}</strong> on the Tere platform.</p>
+          <div style="background:#F0F9FA;border:1px solid #C7EAEC;border-radius:10px;padding:1rem 1.25rem;margin:1.25rem 0">
+            <div style="font-weight:700;color:#0B6E76;margin-bottom:.5rem">First-time login</div>
+            <table style="border-collapse:collapse">
+              <tr><td style="padding:4px 12px 4px 0;color:#4B5563">Sign-in page</td><td><a href="${loginUrl}" style="color:#0B6E76">${loginUrl}</a></td></tr>
+              <tr><td style="padding:4px 12px 4px 0;color:#4B5563">Email</td><td><strong>${escHtml(provider.email)}</strong></td></tr>
+              <tr><td style="padding:4px 12px 4px 0;color:#4B5563">Temporary password</td><td style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;font-size:1.1rem;letter-spacing:.05em">${escHtml(initialPin)}</td></tr>
+            </table>
+            <div style="margin-top:.75rem;font-size:.85rem;color:#B45309"><strong>You'll be asked to set your own password on first login</strong>, then enrol an authenticator app. It takes about two minutes.</div>
+          </div>
+          <p style="margin-top:1.25rem">If anything doesn't work, reply to this message.</p>
+          <p style="color:#6B7280;font-size:.8rem;margin-top:1.75rem;border-top:1px solid #E5E7EB;padding-top:1rem">
+            Tere Health Limited · <a href="https://terehealth.co.nz" style="color:#0B6E76">terehealth.co.nz</a>
+          </p>
+        </div>
+      `,
+    })
+  } catch (e) {
+    console.error('[admin-practices] practice-staff welcome email failed:', e.message)
+  }
+}
+
+function escHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 }
