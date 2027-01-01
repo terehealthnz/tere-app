@@ -41,7 +41,7 @@ import { createClient } from '@supabase/supabase-js'
 import { createPublicKey, verify as verifyEd25519 } from 'node:crypto'
 import { isFlagEnabled } from './_flags-server.js'
 import { createPracticeScopedConsult } from './_phone-intake-consult.js'
-import { sendSms } from './_sms.js'
+// sendSms removed 2027-01-02: phone IVR is callback-only now, no link SMS.
 
 function admin() {
   return createClient(
@@ -164,7 +164,7 @@ const COPY = {
     'Kia ora, this is Tere Health after-hours triage. ' +
     'For your safety, this call will be recorded and attached to your health record. ' +
     'In an emergency, hang up and dial one one one. ' +
-    'I will ask you three quick questions and then send you a text message with a video link to see a doctor.'
+    'I will ask you three quick questions and then a doctor will call you back on this number at the earliest available time.'
   ),
   dobPrompt: (
     'Please enter your date of birth as eight digits, using the phone keypad. ' +
@@ -172,7 +172,7 @@ const COPY = {
   ),
   dobInvalid: (
     'I could not understand your date of birth. ' +
-    'A team member will call you back shortly. Goodbye.'
+    'A doctor will still call you back on this number. Goodbye.'
   ),
   namePrompt: (
     'Please say your full name after the tone. You have six seconds.'
@@ -181,7 +181,7 @@ const COPY = {
     'Please briefly describe why you are calling today. You have thirty seconds.'
   ),
   thanks: (
-    'Thank you. We are sending you a text message now with a link to see a doctor. ' +
+    'Thank you. A doctor will call you back on this number at the earliest available time. ' +
     'Please keep your phone with you. Goodbye.'
   ),
   practiceClosed: (
@@ -334,7 +334,14 @@ async function createConsultForSession(supabase, session, { reviewNeeded = true 
   // provider needs to confirm identity before prescribing.
   const shouldReview = !matchedPatient || !finalDob ? reviewNeeded : false
 
-  let joinUrl = null
+  // Phone-IVR callback model: the patient is NOT going to click a link or
+  // join a video call. They'll wait for a doctor to phone them back on the
+  // caller_phone. The consult sits in the queue with intake_source='phone';
+  // when a provider picks it up, they listen to the name + complaint
+  // recordings, dial the patient back via the existing outbound Telnyx
+  // call path, verify identity (NHI / name / DOB) on the voice call, and
+  // deliver the consult by phone. No SMS link, no smartphone required —
+  // critical for rural / elderly patients.
   let consultationId = null
   try {
     const result = await createPracticeScopedConsult({
@@ -344,7 +351,7 @@ async function createConsultForSession(supabase, session, { reviewNeeded = true 
       lastName,
       dob:        finalDob,
       phone:      session.caller_phone || null,
-      reason:     'Phone IVR triage — see audio recording on chart',
+      reason:     'Phone IVR callback — listen to recordings, verify identity on call-back',
       intakeSource: 'phone',
       extra: {
         telnyx_call_control_id:              session.call_control_id,
@@ -356,7 +363,6 @@ async function createConsultForSession(supabase, session, { reviewNeeded = true 
         patient_email:                       matchedPatient?.email || null,
       },
     })
-    joinUrl        = result.joinUrl
     consultationId = result.consultation.id
   } catch (e) {
     // Unique-violation on telnyx_call_control_id = raced with a sibling event.
@@ -364,14 +370,11 @@ async function createConsultForSession(supabase, session, { reviewNeeded = true 
     if (String(e?.cause?.code) === '23505') {
       const { data: existing } = await supabase
         .from('consultations')
-        .select('id, patient_access_token')
+        .select('id')
         .eq('telnyx_call_control_id', session.call_control_id)
         .maybeSingle()
       if (existing) {
         consultationId = existing.id
-        joinUrl = existing.patient_access_token
-          ? `https://terehealth.co.nz/t/${existing.patient_access_token}`
-          : null
       }
     } else {
       console.error('[telnyx-voice-webhook] consult create failed:', e.message)
@@ -383,20 +386,10 @@ async function createConsultForSession(supabase, session, { reviewNeeded = true 
     await updateSession(supabase, session.call_control_id, { consultation_id: consultationId })
   }
 
-  // Resume SMS — only if we got a phone number AND a join URL. Fire-and-await
-  // (short, latency-tolerant); if it fails the IVR still completes gracefully.
-  if (session.caller_phone && joinUrl) {
-    const smsBody = (
-      `[Tere Health] You are in the queue for ${practice.name}. ` +
-      `Tap to meet the doctor by video: ${joinUrl} ` +
-      `In an emergency call 111.`
-    )
-    try {
-      await sendSms({ to: session.caller_phone, body: smsBody })
-    } catch (e) {
-      console.warn('[telnyx-voice-webhook] resume SMS failed:', e?.message || e)
-    }
-  }
+  // No SMS. Patient was told on the call "a doctor will call you back at
+  // the earliest available time". Provider dials out from the chart via
+  // the existing outbound-call path (FloatingCallWidget / Call button on
+  // ClinicianPatient) when they claim the consult.
 
   return consultationId
 }
