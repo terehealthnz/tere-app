@@ -261,21 +261,25 @@ export default function AdminPractices() {
               <th style={th}>Overflow 30d</th>
               <th style={th}>Last invoice</th>
               <th style={th}>Status</th>
+              <th style={{ ...th, width:50 }}></th>
             </tr>
           </thead>
           <tbody>
             {loading && (
-              <tr><td colSpan={8} style={{ padding:'1.5rem', textAlign:'center', color:GREY }}>Loading practices…</td></tr>
+              <tr><td colSpan={9} style={{ padding:'1.5rem', textAlign:'center', color:GREY }}>Loading practices…</td></tr>
             )}
             {!loading && filteredPractices.length === 0 && (
-              <tr><td colSpan={8} style={{ padding:'1.5rem', textAlign:'center', color:GREY }}>
+              <tr><td colSpan={9} style={{ padding:'1.5rem', textAlign:'center', color:GREY }}>
                 No practices match this filter.
               </td></tr>
             )}
             {!loading && filteredPractices.map(p => {
               const pill = statusPill(p.last_invoice_status)
+              // Row click → detail drill-down. The explicit pencil button on
+              // the right still opens the inline edit modal for one-off
+              // config tweaks without losing context.
               return (
-                <tr key={p.practice_id} onClick={() => setEditing(p)}
+                <tr key={p.practice_id} onClick={() => navigate(`/clinician/admin/practices/${p.practice_id}`)}
                   style={{ borderTop:'1px solid #E2E8F0', cursor:'pointer', background: p.active ? 'white' : '#FAFAFA' }}
                   onMouseEnter={e => e.currentTarget.style.background = '#F8FAFC'}
                   onMouseLeave={e => e.currentTarget.style.background = p.active ? 'white' : '#FAFAFA'}>
@@ -306,6 +310,15 @@ export default function AdminPractices() {
                     <span style={{ background: p.active ? '#D1FAE5' : '#F1F5F9', color: p.active ? GREEN : GREY, padding:'2px 8px', borderRadius:999, fontSize:'.6875rem', fontWeight:600 }}>
                       {p.active ? 'Active' : 'Inactive'}
                     </span>
+                  </td>
+                  <td style={{ ...td, textAlign:'right' }}>
+                    <button
+                      onClick={e => { e.stopPropagation(); setEditing(p) }}
+                      aria-label={`Edit ${p.name} config`}
+                      title="Edit practice config"
+                      style={{ background:'white', color:NAVY, border:'1px solid #CBD5E1', padding:'.25rem .5rem', borderRadius:6, fontWeight:600, cursor:'pointer', fontFamily:FF, fontSize:'.75rem' }}>
+                      Edit
+                    </button>
                   </td>
                 </tr>
               )
