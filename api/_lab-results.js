@@ -51,6 +51,12 @@ function flattenMessageToResults(msg) {
     .filter(r => r.test_name)
 }
 
+// Strict UUID v4/v5/any-version hex+dash shape. Defeats Supabase .or() filter
+// injection (pen-test 2027-01-01 DR-01): without this, a caller could submit
+// patient_id=<uuid>,status.is.null to expand the OR predicate and read rows
+// belonging to other patients.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 export default async function handler(req, res) {
   if (req.method !== 'GET') {
     return res.status(405).json({ error: 'GET only' })
@@ -58,6 +64,9 @@ export default async function handler(req, res) {
   const { patient_id } = req.query || {}
   if (!patient_id) {
     return res.status(400).json({ error: 'patient_id query param required' })
+  }
+  if (!UUID_RE.test(String(patient_id))) {
+    return res.status(400).json({ error: 'patient_id must be a UUID' })
   }
 
   // Patient self-read path (Phase 3 GP-PMS). handler.js validates the
@@ -67,6 +76,28 @@ export default async function handler(req, res) {
     if (String(req.patientAuth.patient_id) !== String(patient_id)) {
       return res.status(403).json({ error: 'Patient session can only read own lab results.' })
     }
+  } else {
+    // Provider-auth path. The router enforces AUTH_REQUIRED_ROUTES so
+    // req.auth?.provider is present, but we do NOT currently verify that
+    // the caller has a legitimate care relationship with this patient.
+    // Pen-test 2027-01-01 DR-01: without this, any authed provider can
+    // read any patient's lab results. Gate: caller must be admin, OR must
+    // have touched this patient via a consultation (assigned / created /
+    // provider_id), OR be a supervisor. Same rule as scribe-upload-url.
+    const actor = req.auth?.provider
+    if (!actor?.id) return res.status(401).json({ error: 'Provider session required' })
+    if (!actor.is_admin && !actor.is_supervisor) {
+      const supabaseScope = admin()
+      const { data: consults } = await supabaseScope
+        .from('consultations')
+        .select('id')
+        .eq('patient_id', patient_id)
+        .or(`assigned_provider_id.eq.${actor.id},provider_id.eq.${actor.id},created_by.eq.${actor.id}`)
+        .limit(1)
+      if (!consults || consults.length === 0) {
+        return res.status(403).json({ error: 'No care relationship with this patient' })
+      }
+    }
   }
 
   const supabase = admin()
@@ -74,6 +105,9 @@ export default async function handler(req, res) {
   // (matched_patient_id) rows. A provider on the chart sees everything
   // the HL7 inbound layer associated with this patient; the needs_review
   // queue is a separate surface, not the flowsheet gate.
+  //
+  // patient_id is now UUID-regex-validated above, so interpolation into the
+  // .or() filter string is safe (no commas, no operator keywords).
   const { data: messages, error } = await supabase
     .from('inbound_hl7_messages')
     .select('id, msh_7_datetime, received_at, parsed_summary, status, filed_to_patient_id, matched_patient_id, superseded_by_id, msh_9_message_type')
