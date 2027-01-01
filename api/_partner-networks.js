@@ -282,9 +282,99 @@ async function handlePost(req, res, auth) {
   }
 
   const action = (body.action || req.query?.action || '').toString()
+  if (action === 'update') return handleUpdate(req, res, auth, body)
   if (action === 'invite_coordinator') return handleInviteCoordinator(req, res, auth, body)
   if (action === 'remove_coordinator') return handleRemoveCoordinator(req, res, auth, body)
-  return res.status(400).json({ error: 'Unknown action. Use invite_coordinator or remove_coordinator.' })
+  return res.status(400).json({ error: 'Unknown action. Use update, invite_coordinator, or remove_coordinator.' })
+}
+
+// Patch editable fields on a pho_contracts row. Tere-admin-only. Billing-model
+// fields are included in the allowlist because Patrick owns the commercial
+// relationship and is the only person who should change them — the UI surfaces
+// a warning before editing. Slug is excluded because it's baked into URLs on
+// practice rows; if you really need to change it, do it in SQL with a careful
+// downstream audit.
+const UPDATE_ALLOWLIST = new Set([
+  'name',
+  'active',
+  'notes',
+  'invoicing_email',
+  'billing_model',
+  'platform_fee_cents',
+  'included_consults_per_month',
+  'overage_cents_per_consult',
+  'per_consult_fee',
+  'capitation_enabled',
+])
+
+async function handleUpdate(req, res, auth, body) {
+  const networkId = String(body.network_id || '').trim()
+  const patchRaw  = (body.patch && typeof body.patch === 'object') ? body.patch : {}
+  if (!networkId) return res.status(400).json({ error: 'network_id required' })
+
+  const patch = {}
+  for (const [k, v] of Object.entries(patchRaw)) {
+    if (UPDATE_ALLOWLIST.has(k)) patch[k] = v
+  }
+  if (Object.keys(patch).length === 0) {
+    return res.status(400).json({ error: 'no editable fields in patch' })
+  }
+
+  // Coerce numeric + boolean types so a text-field from the UI lands cleanly.
+  for (const k of ['platform_fee_cents', 'included_consults_per_month', 'overage_cents_per_consult']) {
+    if (k in patch && patch[k] !== null && patch[k] !== '') {
+      const n = Number(patch[k])
+      if (!Number.isFinite(n) || n < 0) return res.status(400).json({ error: `${k} must be a non-negative number` })
+      patch[k] = Math.round(n)
+    } else if (k in patch && patch[k] === '') {
+      patch[k] = null
+    }
+  }
+  if ('per_consult_fee' in patch) {
+    if (patch.per_consult_fee === null || patch.per_consult_fee === '') patch.per_consult_fee = null
+    else {
+      const n = Number(patch.per_consult_fee)
+      if (!Number.isFinite(n) || n < 0) return res.status(400).json({ error: 'per_consult_fee must be a non-negative number' })
+      patch.per_consult_fee = n
+    }
+  }
+  if ('active' in patch) patch.active = !!patch.active
+  if ('capitation_enabled' in patch) patch.capitation_enabled = !!patch.capitation_enabled
+
+  const supabase = admin()
+  const { data: before } = await supabase
+    .from('pho_contracts')
+    .select('*')
+    .eq('id', networkId)
+    .maybeSingle()
+  if (!before) return res.status(404).json({ error: 'Network not found' })
+
+  const { data: updated, error: upErr } = await supabase
+    .from('pho_contracts')
+    .update(patch)
+    .eq('id', networkId)
+    .select('*')
+    .maybeSingle()
+  if (upErr) { console.error('[partner-networks] update failed:', upErr); return res.status(500).json({ error: upErr.message }) }
+
+  const changed = {}
+  for (const k of Object.keys(patch)) {
+    if (JSON.stringify(before[k]) !== JSON.stringify(updated[k])) {
+      changed[k] = { from: before[k], to: updated[k] }
+    }
+  }
+
+  try {
+    await supabase.from('audit_logs').insert({
+      event_type: 'network_updated',
+      provider_id: auth.provider.id,
+      resource_type: 'pho_contract',
+      resource_id: networkId,
+      metadata: { network_name: updated.name, changed },
+    })
+  } catch { /* best-effort */ }
+
+  return res.status(200).json({ ok: true, network: updated, changed })
 }
 
 // Provision a new network coordinator. Tere-admin-only so peer-promotion

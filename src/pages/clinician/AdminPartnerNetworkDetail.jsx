@@ -270,6 +270,30 @@ export default function AdminPartnerNetworkDetail() {
   const [error, setError] = useState(null)
   const [toast, setToast] = useState(null)
   const [inviteOpen, setInviteOpen] = useState(false)
+  const [editOpen, setEditOpen] = useState(false)
+  const [activating, setActivating] = useState(false)
+
+  async function toggleActive() {
+    if (!network) return
+    const next = !network.active
+    if (!confirm(`${next ? 'Activate' : 'Deactivate'} ${network.name}?\n\n${next ? 'Monthly invoicing + practice queue-scoping will begin firing for this network.' : 'Monthly invoicing + queue-scoping will pause. Existing consults untouched.'}`)) return
+    setActivating(true)
+    try {
+      const res = await apiFetch('/api/partner-networks', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'update', network_id: network.id, patch: { active: next } }),
+      })
+      if (!res.ok) {
+        const b = await res.json().catch(() => ({}))
+        throw new Error(b.error || `HTTP ${res.status}`)
+      }
+      await load()
+    } catch (e) {
+      alert(`Failed: ${e.message}`)
+    } finally {
+      setActivating(false)
+    }
+  }
   const [active, setActive] = useState('overview')
   const [loadedAt, setLoadedAt] = useState(null)
 
@@ -417,6 +441,16 @@ export default function AdminPartnerNetworkDetail() {
             style={{ background: 'none', border: 'none', color: TEAL, fontSize: '.6875rem', fontWeight: 700, cursor: loading ? 'wait' : 'pointer', fontFamily: FF, padding: 0, marginTop: 1 }}>
             {loading ? 'Refreshing…' : 'Refresh'}
           </button>
+          <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+            <button onClick={toggleActive} disabled={activating}
+              style={{ background: network.active ? 'white' : TEAL, color: network.active ? TEAL : 'white', border: `1px solid ${TEAL}`, padding: '.3rem .75rem', borderRadius: 6, fontSize: '.75rem', fontWeight: 700, cursor: activating ? 'wait' : 'pointer', fontFamily: FF }}>
+              {activating ? '…' : (network.active ? 'Deactivate' : 'Activate')}
+            </button>
+            <button onClick={() => setEditOpen(true)}
+              style={{ background: 'white', color: NAVY, border: '1px solid #CBD5E1', padding: '.3rem .75rem', borderRadius: 6, fontSize: '.75rem', fontWeight: 700, cursor: 'pointer', fontFamily: FF }}>
+              Edit details
+            </button>
+          </div>
         </div>
       </div>
 
@@ -573,7 +607,138 @@ export default function AdminPartnerNetworkDetail() {
           }}
         />
       )}
+
+      {editOpen && (
+        <EditNetworkModal
+          network={network}
+          onClose={() => setEditOpen(false)}
+          onSaved={() => {
+            setEditOpen(false)
+            showToast('ok', 'Network updated.', 3000)
+            load()
+          }}
+        />
+      )}
     </Shell>
+  )
+}
+
+function EditNetworkModal({ network, onClose, onSaved }) {
+  const [form, setForm] = useState({
+    name: network.name || '',
+    active: !!network.active,
+    notes: network.notes || '',
+    invoicing_email: network.invoicing_email || '',
+    billing_model: network.billing_model || 'practice_platform_saas',
+    platform_fee_cents: network.platform_fee_cents ?? '',
+    included_consults_per_month: network.included_consults_per_month ?? '',
+    overage_cents_per_consult: network.overage_cents_per_consult ?? '',
+    per_consult_fee: network.per_consult_fee ?? '',
+    capitation_enabled: !!network.capitation_enabled,
+  })
+  const [saving, setSaving] = useState(false)
+  const [err, setErr] = useState(null)
+
+  function set(k, v) { setForm(f => ({ ...f, [k]: v })) }
+
+  async function submit(e) {
+    e?.preventDefault?.()
+    setSaving(true); setErr(null)
+    try {
+      const patch = { ...form }
+      const res = await apiFetch('/api/partner-networks', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'update', network_id: network.id, patch }),
+      })
+      const j = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(j.error || `HTTP ${res.status}`)
+      onSaved()
+    } catch (e2) {
+      setErr(e2.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const inputStyle = { width: '100%', padding: '.4rem .5rem', fontSize: '.8125rem', border: '1px solid #CBD5E1', borderRadius: 6, fontFamily: FF, boxSizing: 'border-box', color: NAVY, background: 'white' }
+  const labelStyle = { display: 'block', fontSize: '.6875rem', fontWeight: 700, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '.02em', marginBottom: '.2rem' }
+
+  return (
+    <div onClick={onClose}
+      style={{ position: 'fixed', inset: 0, background: 'rgba(13,43,69,.5)', zIndex: 9000, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '3rem 1rem', overflowY: 'auto' }}>
+      <div onClick={e => e.stopPropagation()}
+        style={{ background: 'white', borderRadius: 12, width: '100%', maxWidth: 580, padding: '1.25rem 1.5rem', fontFamily: FF, color: NAVY, boxShadow: '0 24px 48px rgba(0,0,0,.2)' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '.75rem' }}>
+          <h2 style={{ margin: 0, fontSize: '1.125rem', color: TEAL }}>Edit network — {network.name}</h2>
+          <button onClick={onClose} style={{ background: 'none', border: 'none', fontSize: '1.25rem', cursor: 'pointer', color: '#6B7280', lineHeight: 1 }}>×</button>
+        </div>
+        <form onSubmit={submit}>
+          <div style={{ marginBottom: '.75rem' }}>
+            <div style={labelStyle}>Name</div>
+            <input value={form.name} onChange={e => set('name', e.target.value)} style={inputStyle} required />
+          </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '.5rem', marginBottom: '.75rem', fontSize: '.8125rem' }}>
+            <input type="checkbox" checked={form.active} onChange={e => set('active', e.target.checked)} />
+            <strong>Active</strong>
+            <span style={{ color: '#6B7280', fontSize: '.75rem' }}>
+              — monthly invoicing + practice queue-scoping fire when ON
+            </span>
+          </label>
+          <div style={{ marginBottom: '.75rem' }}>
+            <div style={labelStyle}>Notes</div>
+            <textarea value={form.notes} onChange={e => set('notes', e.target.value)} rows={3} style={{ ...inputStyle, resize: 'vertical', fontFamily: FF }} />
+          </div>
+          <div style={{ marginBottom: '.75rem' }}>
+            <div style={labelStyle}>Invoicing email</div>
+            <input type="email" value={form.invoicing_email} onChange={e => set('invoicing_email', e.target.value)} style={inputStyle} placeholder="accounts@example.com" />
+          </div>
+
+          <div style={{ marginTop: '1rem', marginBottom: '.5rem', fontSize: '.75rem', fontWeight: 700, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '.05em' }}>
+            Billing model
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '.75rem' }}>
+            <div>
+              <div style={labelStyle}>Model</div>
+              <select value={form.billing_model} onChange={e => set('billing_model', e.target.value)} style={inputStyle}>
+                <option value="practice_platform_saas">Practice Platform SaaS</option>
+                <option value="per_consult">Per-consult</option>
+                <option value="capitation">Capitation</option>
+                <option value="custom">Custom</option>
+              </select>
+            </div>
+            <div>
+              <div style={labelStyle}>Platform fee (cents/mo)</div>
+              <input type="number" min="0" value={form.platform_fee_cents} onChange={e => set('platform_fee_cents', e.target.value)} style={inputStyle} placeholder="100000 = $1,000" />
+            </div>
+            <div>
+              <div style={labelStyle}>Included consults / month</div>
+              <input type="number" min="0" value={form.included_consults_per_month} onChange={e => set('included_consults_per_month', e.target.value)} style={inputStyle} placeholder="600" />
+            </div>
+            <div>
+              <div style={labelStyle}>Overage (cents / consult)</div>
+              <input type="number" min="0" value={form.overage_cents_per_consult} onChange={e => set('overage_cents_per_consult', e.target.value)} style={inputStyle} placeholder="250 = $2.50" />
+            </div>
+            <div>
+              <div style={labelStyle}>Per-consult fee (NZD, optional)</div>
+              <input type="number" min="0" step="0.01" value={form.per_consult_fee} onChange={e => set('per_consult_fee', e.target.value)} style={inputStyle} placeholder="only used for per_consult model" />
+            </div>
+            <label style={{ display: 'flex', alignItems: 'flex-end', gap: '.5rem', fontSize: '.8125rem', paddingBottom: '.4rem' }}>
+              <input type="checkbox" checked={form.capitation_enabled} onChange={e => set('capitation_enabled', e.target.checked)} />
+              Capitation enabled
+            </label>
+          </div>
+
+          {err && <div style={{ background: '#FEE2E2', border: '1px solid #FCA5A5', color: '#991B1B', padding: '.5rem .75rem', borderRadius: 6, marginTop: '.75rem', fontSize: '.8125rem' }}>{err}</div>}
+
+          <div style={{ display: 'flex', gap: '.5rem', justifyContent: 'flex-end', marginTop: '1rem' }}>
+            <button type="button" onClick={onClose} style={{ background: 'white', color: NAVY, border: '1px solid #CBD5E1', padding: '.5rem 1rem', borderRadius: 8, fontWeight: 600, cursor: 'pointer', fontFamily: FF, fontSize: '.8125rem' }}>Cancel</button>
+            <button type="submit" disabled={saving} style={{ background: saving ? '#CBD5E1' : TEAL, color: 'white', border: 'none', padding: '.5rem 1rem', borderRadius: 8, fontWeight: 700, cursor: saving ? 'wait' : 'pointer', fontFamily: FF, fontSize: '.8125rem' }}>
+              {saving ? 'Saving…' : 'Save changes'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
   )
 }
 
