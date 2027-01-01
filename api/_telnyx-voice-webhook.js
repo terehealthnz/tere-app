@@ -129,15 +129,18 @@ function speak(callControlId, text) {
   })
 }
 
-function gatherDtmf(callControlId, promptText, { digits = 8, timeoutMs = 20000 } = {}) {
+function gatherDtmf(callControlId, promptText, {
+  minDigits = 8, maxDigits = 8, timeoutMs = 20000, terminatingDigit = null,
+} = {}) {
   return telnyxCommand(callControlId, 'gather_using_speak', {
     payload: promptText,
     voice: TTS_VOICE,
     language: TTS_LANGUAGE,
-    minimum_digits: digits,
-    maximum_digits: digits,
+    minimum_digits: minDigits,
+    maximum_digits: maxDigits,
     timeout_millis: timeoutMs,
     inter_digit_timeout_millis: 8000,
+    ...(terminatingDigit ? { terminating_digit: terminatingDigit } : {}),
   })
 }
 
@@ -159,16 +162,21 @@ function hangup(callControlId) {
 // up-front per HIPC Rule 3 collection notice. House style: no em-dashes,
 // no "within X minutes" claims.
 
+// Prompts. greeting() takes the practice name so the caller hears the
+// practice they actually rang (e.g. "Omaka Medical Centre triage line"),
+// not the platform operator's name. Everything else is static.
 const COPY = {
-  greeting: (
-    'Kia ora, this is Tere Health after-hours triage. ' +
+  greeting: (practiceName) => (
+    `Kia ora, this is the ${practiceName || 'practice'} triage line. ` +
     'For your safety, this call will be recorded and attached to your health record. ' +
     'In an emergency, hang up and dial one one one. ' +
     'I will ask you three quick questions and then a doctor will call you back on this number at the earliest available time.'
   ),
   dobPrompt: (
-    'Please enter your date of birth as eight digits, using the phone keypad. ' +
-    'Two digits for the day, then two digits for the month, then four digits for the year.'
+    'Please enter your date of birth on the phone keypad. ' +
+    'Day, then month, then year. ' +
+    'For example, if you were born on the twenty ninth of October nineteen ninety two, enter two nine, one zero, nine two. ' +
+    'Press hash when you are done.'
   ),
   dobInvalid: (
     'I could not understand your date of birth. ' +
@@ -191,15 +199,29 @@ const COPY = {
 }
 
 // ── DTMF date-of-birth parser ───────────────────────────────────────────────
-// Expects DDMMYYYY. Returns { iso, raw } on success, null on failure.
+// Accepts DDMMYYYY (8 digits) or DDMMYY (6 digits, 2-digit year). The prompt
+// shows the shorter form ("29/10/92") because it's the NZ conversational
+// norm; many callers will key in 6 digits even if we ask for 8. Sliding
+// century window: yy 00-30 → 20xx, yy 31-99 → 19xx (a 30-year lookahead from
+// today so newborns aren't misclassified as a century old, while keeping
+// typical adult patients in the 20th century).
+// Returns { iso, raw } on success, null on failure.
 
 function parseDobDigits(raw) {
   if (!raw || typeof raw !== 'string') return null
   const digits = raw.replace(/\D/g, '')
-  if (digits.length !== 8) return null
+  if (digits.length !== 6 && digits.length !== 8) return null
   const dd = Number(digits.slice(0, 2))
   const mm = Number(digits.slice(2, 4))
-  const yyyy = Number(digits.slice(4, 8))
+  let yyyy
+  if (digits.length === 8) {
+    yyyy = Number(digits.slice(4, 8))
+  } else {
+    const yy = Number(digits.slice(4, 6))
+    // Newborns born this year get yy 25 → 2025; a 95-year-old gets yy 30 → 1930.
+    // Cut-off at 30 gives a 5-year forward margin against keying errors.
+    yyyy = yy <= 30 ? 2000 + yy : 1900 + yy
+  }
   if (!(yyyy >= 1900 && yyyy <= new Date().getUTCFullYear())) return null
   if (!(mm >= 1 && mm <= 12)) return null
   if (!(dd >= 1 && dd <= 31)) return null
@@ -424,16 +446,19 @@ async function handleCallInitiated(supabase, event) {
 
 async function handleCallAnswered(supabase, event) {
   const callControlId = event.payload.call_control_id
+  // Join rural_practices so the greeting can name the practice the caller
+  // rang (e.g. "Omaka Medical Centre triage line") instead of the platform.
   const { data: session } = await supabase
     .from('phone_ivr_sessions')
-    .select('*')
+    .select('*, rural_practices:rural_practice_id ( name )')
     .eq('call_control_id', callControlId)
     .maybeSingle()
   if (!session) return
 
   if (session.step !== 'initiated') return  // idempotent: already past this step
   await updateSession(supabase, callControlId, { step: 'greeting' })
-  await speak(callControlId, COPY.greeting)
+  const practiceName = session.rural_practices?.name || 'practice'
+  await speak(callControlId, COPY.greeting(practiceName))
 }
 
 async function handleSpeakEnded(supabase, event) {
@@ -448,7 +473,12 @@ async function handleSpeakEnded(supabase, event) {
   switch (session.step) {
     case 'greeting':
       await updateSession(supabase, callControlId, { step: 'awaiting_dob' })
-      await gatherDtmf(callControlId, COPY.dobPrompt, { digits: 8, timeoutMs: 20000 })
+      await gatherDtmf(callControlId, COPY.dobPrompt, {
+        minDigits: 6,          // accept DDMMYY (2-digit year, NZ conversational norm)
+        maxDigits: 8,          // or DDMMYYYY
+        terminatingDigit: '#', // caller presses # after 6 digits to submit early
+        timeoutMs: 20000,
+      })
       break
 
     case 'speaking_name_prompt':
