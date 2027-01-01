@@ -132,6 +132,7 @@ const AdminTriageRuns     = lazy(() => import('./pages/clinician/AdminTriageRuns
 const AdminOpsDrafts      = lazy(() => import('./pages/clinician/AdminOpsDrafts'))
 const AdminPractices      = lazy(() => import('./pages/clinician/AdminPractices'))
 const AdminPracticeDetail = lazy(() => import('./pages/clinician/AdminPracticeDetail'))
+const PracticeAdmin       = lazy(() => import('./pages/clinician/PracticeAdmin'))
 // GP PMS parity (2026-12-12 — six parallel agent builds)
 const AdminAppointments    = lazy(() => import('./pages/clinician/AdminAppointments'))
 const AdminImmunisations   = lazy(() => import('./pages/clinician/AdminImmunisations'))
@@ -419,6 +420,7 @@ export default function App() {
         <Route path="/clinician/rural-shifts" element={<MyRuralShifts />} />
         <Route path="/clinician/rural-queue"  element={<MyRuralQueue />} />
         <Route path="/clinician/pho-coordinator" element={<PhoCoordinator />} />
+        <Route path="/practice-admin"         element={<PracticeAdmin />} />
         <Route path="/gp/:slug"               element={<GpCoverLanding />} />
         <Route path="/gp/:slug/book"          element={<GpCoverBook />} />
         <Route path="/gp/:slug/join"          element={<GpCoverJoin />} />

@@ -19,7 +19,13 @@ function getSaved() {
   } catch { return null }
 }
 
-function defaultDest(isAdmin, isPhoCoordinator) {
+function defaultDest(isAdmin, isPhoCoordinator, isPracticeManager, isProvider) {
+  // Practice-manager route (2027-01-02): a SouthLink practice coordinator
+  // (is_practice_manager + rural_practice_id, not a Tere admin, not a
+  // clinician) lands on their own scoped dashboard. An admin or provider
+  // flag wins — if someone is BOTH a manager and a clinician, they expect
+  // the clinical surface after sign-in, not the read-only manager view.
+  if (isPracticeManager && !isAdmin && !isProvider) return '/practice-admin'
   // PHO coordinators have no clinical view — route them to their
   // dashboard. An admin flag wins (admin panel) because an admin who
   // is also a coord typically wants the admin surface post-login.
@@ -154,6 +160,15 @@ export default function ClinicianLogin() {
       // enforces pho_contract_id scoping on every coord action.
       sessionStorage.setItem('providerIsPhoCoordinator', String(p.is_pho_coordinator ?? false))
       if (p.pho_contract_id) sessionStorage.setItem('providerPhoContractId', p.pho_contract_id)
+      // Practice-manager role (2027-01-02). Needs rural_practice_id to be
+      // useful; the /practice-admin API re-checks both server-side so this
+      // is display-only state.
+      sessionStorage.setItem('providerIsPracticeManager', String(p.is_practice_manager ?? false))
+      if (p.rural_practice_id) sessionStorage.setItem('providerRuralPracticeId', p.rural_practice_id)
+      // Practice name stashed so the provider shell can render the
+      // "Working for <Practice>" banner without a round-trip. Server
+      // attaches it in _provider-auth.js when rural_practice_id is set.
+      if (p.rural_practice_name) sessionStorage.setItem('providerRuralPracticeName', p.rural_practice_name)
       // Single-toggle supervision gate (2026-09-20). When true, prescriptions
       // and radiology referrals draft for countersign by supervisor_id
       // instead of dispatching directly. See _generate-prescription-pdf.js
@@ -207,7 +222,7 @@ export default function ClinicianLogin() {
           return
         }
         const params = new URLSearchParams(location.search)
-        navigate(safeRedirect(params.get('redirect')) || defaultDest(p.is_admin, p.is_pho_coordinator))
+        navigate(safeRedirect(params.get('redirect')) || defaultDest(p.is_admin, p.is_pho_coordinator, p.is_practice_manager, p.is_provider))
       }
     } catch {
       setError('Connection error. Please try again.')
@@ -249,7 +264,9 @@ export default function ClinicianLogin() {
     const params = new URLSearchParams(location.search)
     const isAdmin = sessionStorage.getItem('providerIsAdmin') === 'true'
     const isPhoCoordinator = sessionStorage.getItem('providerIsPhoCoordinator') === 'true'
-    const dest = safeRedirect(params.get('redirect')) || defaultDest(isAdmin, isPhoCoordinator)
+    const isPracticeManager = sessionStorage.getItem('providerIsPracticeManager') === 'true'
+    const isProvider = sessionStorage.getItem('providerIsProvider') === 'true'
+    const dest = safeRedirect(params.get('redirect')) || defaultDest(isAdmin, isPhoCoordinator, isPracticeManager, isProvider)
     return (
       <div className="page" style={{background:'var(--navy)',minHeight:'100dvh',alignItems:'center',justifyContent:'center',display:'flex'}}>
         <div style={{width:'100%',maxWidth:360,padding:'1.5rem',textAlign:'center'}}>
@@ -262,7 +279,7 @@ export default function ClinicianLogin() {
             <button onClick={() => {
               // Cache providerEmail too so the "Welcome back" pre-fill works
               // with the new email-first login flow (Blacklock WEB-0923-0701117607).
-              const keys = ['providerId','providerEmail','providerDisplayName','providerIsAdmin','providerIsProvider','providerIsSupervisor','providerIsBillingAdmin','providerCanPrescribe','providerCanRefer','providerCanAcc','providerRequiresSupervision','providerColor','prescriberNumber','providerCpn']
+              const keys = ['providerId','providerEmail','providerDisplayName','providerIsAdmin','providerIsProvider','providerIsSupervisor','providerIsBillingAdmin','providerCanPrescribe','providerCanRefer','providerCanAcc','providerRequiresSupervision','providerColor','prescriberNumber','providerCpn','providerRuralPracticeId','providerRuralPracticeName','providerIsPracticeManager']
               const d = { savedAt: Date.now() }
               keys.forEach(k => { const v = sessionStorage.getItem(k); if (v) d[k] = v })
               localStorage.setItem('tere_device', JSON.stringify(d))
