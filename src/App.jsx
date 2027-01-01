@@ -132,6 +132,8 @@ const AdminTriageRuns     = lazy(() => import('./pages/clinician/AdminTriageRuns
 const AdminOpsDrafts      = lazy(() => import('./pages/clinician/AdminOpsDrafts'))
 const AdminPractices      = lazy(() => import('./pages/clinician/AdminPractices'))
 const AdminPracticeDetail = lazy(() => import('./pages/clinician/AdminPracticeDetail'))
+const AdminPartnerNetworks      = lazy(() => import('./pages/clinician/AdminPartnerNetworks'))
+const AdminPartnerNetworkDetail = lazy(() => import('./pages/clinician/AdminPartnerNetworkDetail'))
 const PracticeAdmin       = lazy(() => import('./pages/clinician/PracticeAdmin'))
 // GP PMS parity (2026-12-12 — six parallel agent builds)
 const AdminAppointments    = lazy(() => import('./pages/clinician/AdminAppointments'))
@@ -402,6 +404,8 @@ export default function App() {
           <Route path="/clinician/admin/ops-drafts"  element={<AdminOpsDrafts />} />
           <Route path="/clinician/admin/practices"       element={<AdminPractices />} />
           <Route path="/clinician/admin/practices/:id"   element={<AdminPracticeDetail />} />
+          <Route path="/clinician/admin/partner-networks"     element={<AdminPartnerNetworks />} />
+          <Route path="/clinician/admin/partner-networks/:id" element={<AdminPartnerNetworkDetail />} />
           <Route path="/clinician/admin/appointments"      element={<AdminAppointments />} />
           <Route path="/clinician/admin/immunisations"     element={<AdminImmunisations />} />
           <Route path="/clinician/admin/drug-interactions" element={<AdminDrugInteractions />} />

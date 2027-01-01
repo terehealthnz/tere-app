@@ -98,6 +98,7 @@ const GROUPS = [
     label: 'NETWORKS',
     icon: '🏥',
     items: [
+      { label: 'Partner Networks',  type: 'route', value: '/clinician/admin/partner-networks' },
       { label: 'Practices',         type: 'route', value: '/clinician/admin/practices' },
       { label: 'ARC / Rest homes',  type: 'tab',   value: 'arc' },
       { label: 'Partner Clinics',   type: 'tab',   value: 'partner_clinics' },
@@ -178,7 +179,14 @@ export default function AdminSidebar({ adminTab, setAdminTab, navigate, pendingC
 
   const isItemActive = (item) => {
     if (item.type === 'tab') return adminTab === item.value
-    if (item.type === 'route') return currentRoutePath === item.value
+    if (item.type === 'route') {
+      if (!currentRoutePath) return false
+      if (currentRoutePath === item.value) return true
+      // Prefix match so detail routes like /clinician/admin/partner-networks/:id
+      // still highlight the parent sidebar entry. The "/" boundary prevents
+      // /clinician/admin/practices from lighting up on /clinician/admin/practices-foo.
+      return currentRoutePath.startsWith(`${item.value}/`)
+    }
     return false
   }
 

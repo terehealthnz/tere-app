@@ -108,6 +108,9 @@ const AUTH_REQUIRED_ROUTES = new Set([
   // SouthLink / PHO fleet management — rural_practices CRUD, access-code
   // rotation, billing + MO endpoint config. Admin-only inline.
   'admin-practices',
+  // Partner Networks — the pho_contracts layer above practices (PHOs, practice-
+  // services orgs, corporate GP chains). Admin-only inline.
+  'partner-networks',
   // Practice-manager scoped admin surface — read-only, PHI-redacted.
   // is_practice_manager + rural_practice_id required; gated inside.
   'practice-admin',
@@ -580,6 +583,7 @@ const ROUTES = {
   'cron-ops-agent':            () => import('./_cron-ops-agent.js'),
   'admin-ops-drafts':          () => import('./_admin-ops-drafts.js'),
   'admin-practices':           () => import('./_admin-practices.js'),
+  'partner-networks':          () => import('./_partner-networks.js'),
   'practice-admin':            () => import('./_practice-admin.js'),
   'admin-platform-invoices':   () => import('./_admin-platform-invoices.js'),
   'practice-receptionist':     () => import('./_practice-receptionist.js'),

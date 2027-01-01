@@ -254,7 +254,7 @@ export default function AdminPractices() {
           <thead>
             <tr style={{ background:'#D9E7EA', color:TEAL, textAlign:'left' }}>
               <th style={th}>Name</th>
-              <th style={th}>PHO</th>
+              <th style={th}>Network</th>
               <th style={th}>Billing model</th>
               <th style={th}>Overflow timeout</th>
               <th style={th}>Consults 30d</th>
