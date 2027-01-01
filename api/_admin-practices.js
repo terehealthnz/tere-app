@@ -3,6 +3,11 @@
 // Actions:
 //   GET    ?action=list            → aggregate list of practices with 30d
 //                                    consult counts + last platform_invoice.
+//   GET    ?action=detail&practice_id=<uuid>
+//                                  → single-practice drill-down: 12w weekly
+//                                    volume, p50/p90/p95 response time, 30d
+//                                    status breakdown, hour-of-day histogram,
+//                                    assigned providers.
 //   POST   action=update           → patch editable fields on rural_practices.
 //                                    body: { practice_id, patch: {...} }
 //   POST   action=create           → insert new rural_practices row.
@@ -10,6 +15,11 @@
 //   POST   action=rotate_access_code → generate new 10-char alphanumeric
 //                                    booking_access_code, save, return once.
 //                                    body: { practice_id }
+//   POST   action=assign_provider   → attach a provider to a practice.
+//                                    body: { practice_id, provider_id,
+//                                           is_practice_manager? }
+//   POST   action=unassign_provider → clear a provider's practice attachment.
+//                                    body: { practice_id, provider_id }
 //
 // Auth: guardProvider + is_admin, matching the pattern used by
 // _admin-triage-runs.js + _admin-ops-drafts.js + _admin-gp-config.js.
@@ -89,7 +99,8 @@ export default async function handler(req, res) {
 
 async function handleGet(req, res, auth) {
   const action = (req.query?.action || '').toString()
-  if (action !== 'list') return res.status(400).json({ error: 'action=list required' })
+  if (action === 'detail') return handleDetail(req, res, auth)
+  if (action !== 'list') return res.status(400).json({ error: 'action=list or action=detail required' })
 
   const supabase = admin()
 
@@ -222,7 +233,9 @@ async function handlePost(req, res, auth) {
   if (action === 'update') return handleUpdate(req, res, auth, body)
   if (action === 'create') return handleCreate(req, res, auth, body)
   if (action === 'rotate_access_code') return handleRotateCode(req, res, auth, body)
-  return res.status(400).json({ error: 'Unknown action. Use update, create, or rotate_access_code.' })
+  if (action === 'assign_provider') return handleAssignProvider(req, res, auth, body)
+  if (action === 'unassign_provider') return handleUnassignProvider(req, res, auth, body)
+  return res.status(400).json({ error: 'Unknown action. Use update, create, rotate_access_code, assign_provider, or unassign_provider.' })
 }
 
 async function handleUpdate(req, res, auth, body) {
@@ -411,4 +424,318 @@ async function handleRotateCode(req, res, auth, body) {
 
   // Returned once. Never surfaced via the list action.
   return res.status(200).json({ ok: true, practice_id: practiceId, booking_access_code: code })
+}
+
+async function handleDetail(req, res, auth) {
+  const practiceId = (req.query?.practice_id || '').toString()
+  if (!practiceId) return res.status(400).json({ error: 'practice_id required' })
+
+  const supabase = admin()
+
+  // Practice row — same shape the drill-down needs. Foreign-select the PHO
+  // contract in one go so the detail page can show PHO name in the header.
+  const { data: practiceRow, error: pErr } = await supabase
+    .from('rural_practices')
+    .select(`
+      id, name, slug, active, billing_email, billing_contact_name,
+      overflow_timeout_minutes, mo_endpoint_url, mo_endpoint_identifier,
+      nzbn, hpi_fac_id, gp_email, phone, address, telnyx_voice_did,
+      pho_contract_id,
+      pho_contracts:pho_contract_id ( id, name, slug, billing_model )
+    `)
+    .eq('id', practiceId)
+    .maybeSingle()
+
+  if (pErr) return res.status(500).json({ error: pErr.message })
+  if (!practiceRow) return res.status(404).json({ error: 'Practice not found' })
+
+  // 12 weeks of patient consults (is_practice=false — excludes practice-test
+  // rows and staff-mode rows so we don't double-count). Pull raw columns and
+  // aggregate in JS for weekly buckets + response-time percentiles + hour-of-day.
+  const now = Date.now()
+  const twelveWeeksMs = 12 * 7 * 24 * 60 * 60_000
+  const windowStart12w = new Date(now - twelveWeeksMs).toISOString()
+  const windowStart30d = new Date(now - 30 * 24 * 60 * 60_000).toISOString()
+
+  // started_at is stamped by _initiate-call.js when status flips to
+  // in_progress (practice-provider pickup); overflow_taken_at is stamped
+  // when the cascade picks a consult up. Response time prefers the earlier
+  // of the two so the percentile isn't biased by whichever path serves.
+  const { data: consultRows, error: cErr } = await supabase
+    .from('consultations')
+    .select('id, created_at, status, overflow_taken_at, started_at, completed_at')
+    .eq('rural_practice_id', practiceId)
+    .eq('is_practice', false)
+    .gte('created_at', windowStart12w)
+    .order('created_at', { ascending: true })
+    .limit(10000)
+
+  if (cErr) return res.status(500).json({ error: cErr.message })
+
+  // Weekly buckets keyed by ISO Monday of the week containing created_at.
+  // Populate 12 empty weeks up-front so the chart doesn't skip gaps.
+  const weeklyMap = new Map()
+  for (let i = 11; i >= 0; i -= 1) {
+    const d = new Date(now - i * 7 * 24 * 60 * 60_000)
+    const key = weekStart(d)
+    weeklyMap.set(key, { week_start: key, total: 0, overflowed: 0, completed: 0, abandoned: 0 })
+  }
+
+  const hourCounts = Array.from({ length: 24 }, (_, h) => ({ hour: h, count: 0 }))
+  const statusCounts30d = { waiting: 0, in_progress: 0, complete: 0, abandoned: 0, cancelled: 0 }
+  const responseSeconds = []
+
+  for (const row of consultRows || []) {
+    const createdAt = row.created_at ? new Date(row.created_at) : null
+    if (!createdAt) continue
+
+    const wk = weekStart(createdAt)
+    const bucket = weeklyMap.get(wk)
+    if (bucket) {
+      bucket.total += 1
+      if (row.overflow_taken_at) bucket.overflowed += 1
+      if (row.status === 'complete') bucket.completed += 1
+      if (row.status === 'abandoned') bucket.abandoned += 1
+    }
+
+    // 30d-only buckets for the other panels.
+    if (createdAt.getTime() >= now - 30 * 24 * 60 * 60_000) {
+      if (row.status in statusCounts30d) statusCounts30d[row.status] += 1
+      const h = createdAt.getHours()
+      if (h >= 0 && h < 24) hourCounts[h].count += 1
+
+      // Response time = seconds from created_at to first non-waiting touch.
+      // Prefer started_at (stamped when status flips to in_progress); fall
+      // back to overflow_taken_at when the overflow pool picked it up first.
+      // Only count completed consults so the percentile isn't dragged by
+      // abandoned rows that never got picked up at all.
+      if (row.status === 'complete') {
+        const firstTouch = pickEarliest(row.started_at, row.overflow_taken_at)
+        if (firstTouch) {
+          const seconds = Math.max(0, Math.round((new Date(firstTouch).getTime() - createdAt.getTime()) / 1000))
+          responseSeconds.push(seconds)
+        }
+      }
+    }
+  }
+
+  const weekly = Array.from(weeklyMap.values())
+  const respPct = percentiles(responseSeconds, [50, 90, 95])
+
+  // Assigned providers — both clinical + practice-manager roles. Sorted so
+  // practice managers surface first, then by name. last_seen_at is pulled
+  // from the most-recent provider_sessions row (providers table itself has
+  // no last_seen_at column).
+  const { data: providerRows, error: prErr } = await supabase
+    .from('providers')
+    .select('id, first_name, last_name, email, is_practice_manager, is_provider, is_external_practice_gp')
+    .eq('rural_practice_id', practiceId)
+    .order('is_practice_manager', { ascending: false })
+    .order('last_name', { ascending: true })
+
+  if (prErr) return res.status(500).json({ error: prErr.message })
+
+  // Batch-pull the latest session per provider (if any) so we can surface
+  // "last seen" per row. Smaller than N+1 queries.
+  const providerIds = (providerRows || []).map(p => p.id)
+  const lastSeenByProvider = new Map()
+  if (providerIds.length > 0) {
+    const { data: sessionRows } = await supabase
+      .from('provider_sessions')
+      .select('provider_id, last_seen_at, started_at')
+      .in('provider_id', providerIds)
+      .order('last_seen_at', { ascending: false, nullsFirst: false })
+      .limit(providerIds.length * 5)
+
+    for (const sr of sessionRows || []) {
+      if (lastSeenByProvider.has(sr.provider_id)) continue
+      lastSeenByProvider.set(sr.provider_id, sr.last_seen_at || sr.started_at || null)
+    }
+  }
+
+  const pho = practiceRow.pho_contracts || {}
+
+  return res.status(200).json({
+    practice: {
+      id: practiceRow.id,
+      name: practiceRow.name,
+      slug: practiceRow.slug,
+      active: practiceRow.active,
+      pho_contract_id: practiceRow.pho_contract_id,
+      pho_name: pho.name || null,
+      pho_slug: pho.slug || null,
+      pho_billing_model: pho.billing_model || null,
+      billing_email: practiceRow.billing_email,
+      billing_contact_name: practiceRow.billing_contact_name,
+      overflow_timeout_minutes: practiceRow.overflow_timeout_minutes,
+      telnyx_voice_did: practiceRow.telnyx_voice_did || null,
+      mo_endpoint_url: practiceRow.mo_endpoint_url,
+      mo_endpoint_identifier: practiceRow.mo_endpoint_identifier,
+      nzbn: practiceRow.nzbn,
+      hpi_fac_id: practiceRow.hpi_fac_id,
+      gp_email: practiceRow.gp_email,
+      phone: practiceRow.phone,
+      address: practiceRow.address,
+    },
+    weekly,
+    response_time_seconds: {
+      p50: respPct[50],
+      p90: respPct[90],
+      p95: respPct[95],
+      samples: responseSeconds.length,
+    },
+    by_status_last_30d: statusCounts30d,
+    by_hour_of_day: hourCounts,
+    providers: (providerRows || []).map(p => ({
+      id: p.id,
+      name: [p.first_name, p.last_name].filter(Boolean).join(' ').trim() || '(unnamed)',
+      email: p.email,
+      is_practice_manager: !!p.is_practice_manager,
+      is_provider: !!p.is_provider,
+      is_external_practice_gp: !!p.is_external_practice_gp,
+      last_seen_at: lastSeenByProvider.get(p.id) || null,
+    })),
+  })
+}
+
+function weekStart(date) {
+  // ISO week start = Monday. Clone, zero time, roll back to Monday.
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate())
+  const dow = d.getDay()  // 0=Sun..6=Sat
+  const offset = dow === 0 ? 6 : dow - 1
+  d.setDate(d.getDate() - offset)
+  return d.toISOString().slice(0, 10)
+}
+
+function pickEarliest(a, b) {
+  if (!a) return b || null
+  if (!b) return a
+  return new Date(a).getTime() <= new Date(b).getTime() ? a : b
+}
+
+function percentiles(values, pcts) {
+  const out = {}
+  if (!values.length) {
+    for (const p of pcts) out[p] = null
+    return out
+  }
+  const sorted = [...values].sort((x, y) => x - y)
+  for (const p of pcts) {
+    const idx = Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))
+    out[p] = sorted[idx]
+  }
+  return out
+}
+
+async function handleAssignProvider(req, res, auth, body) {
+  const practiceId = body.practice_id
+  const providerId = body.provider_id
+  const isPracticeManager = !!body.is_practice_manager
+
+  if (!practiceId || typeof practiceId !== 'string') {
+    return res.status(400).json({ error: 'practice_id required' })
+  }
+  if (!providerId || typeof providerId !== 'string') {
+    return res.status(400).json({ error: 'provider_id required' })
+  }
+
+  const supabase = admin()
+
+  // Confirm practice exists before we touch the provider row — keeps the
+  // error message specific instead of surfacing an FK violation.
+  const { data: practice, error: pErr } = await supabase
+    .from('rural_practices')
+    .select('id, name')
+    .eq('id', practiceId)
+    .maybeSingle()
+  if (pErr) return res.status(500).json({ error: pErr.message })
+  if (!practice) return res.status(404).json({ error: 'Practice not found' })
+
+  const { data: provider, error: prErr } = await supabase
+    .from('providers')
+    .select('id, first_name, last_name, email, rural_practice_id')
+    .eq('id', providerId)
+    .maybeSingle()
+  if (prErr) return res.status(500).json({ error: prErr.message })
+  if (!provider) return res.status(404).json({ error: 'Provider not found' })
+
+  // is_external_practice_gp=true: an assigned provider is operating as this
+  // practice's own GP via the overflow/shift contract, not as a Tere-pool
+  // provider. Toggled off by unassign_provider.
+  const patch = {
+    rural_practice_id: practiceId,
+    is_practice_manager: isPracticeManager,
+    is_external_practice_gp: true,
+  }
+
+  const { error: upErr } = await supabase
+    .from('providers')
+    .update(patch)
+    .eq('id', providerId)
+  if (upErr) return res.status(500).json({ error: upErr.message })
+
+  try {
+    await supabase.from('audit_logs').insert({
+      event_type: 'practice_assigned',
+      provider_id: auth.provider.id,
+      resource_type: 'provider',
+      resource_id: providerId,
+      metadata: {
+        practice_id: practiceId,
+        practice_name: practice.name,
+        target_provider_email: provider.email,
+        is_practice_manager: isPracticeManager,
+      },
+    })
+  } catch { /* best-effort */ }
+
+  return res.status(200).json({ ok: true, practice_id: practiceId, provider_id: providerId })
+}
+
+async function handleUnassignProvider(req, res, auth, body) {
+  const practiceId = body.practice_id
+  const providerId = body.provider_id
+
+  if (!practiceId || typeof practiceId !== 'string') {
+    return res.status(400).json({ error: 'practice_id required' })
+  }
+  if (!providerId || typeof providerId !== 'string') {
+    return res.status(400).json({ error: 'provider_id required' })
+  }
+
+  const supabase = admin()
+
+  const { data: provider, error: prErr } = await supabase
+    .from('providers')
+    .select('id, first_name, last_name, email, rural_practice_id')
+    .eq('id', providerId)
+    .maybeSingle()
+  if (prErr) return res.status(500).json({ error: prErr.message })
+  if (!provider) return res.status(404).json({ error: 'Provider not found' })
+
+  const { error: upErr } = await supabase
+    .from('providers')
+    .update({
+      rural_practice_id: null,
+      is_practice_manager: false,
+      is_external_practice_gp: false,
+    })
+    .eq('id', providerId)
+  if (upErr) return res.status(500).json({ error: upErr.message })
+
+  try {
+    await supabase.from('audit_logs').insert({
+      event_type: 'practice_unassigned',
+      provider_id: auth.provider.id,
+      resource_type: 'provider',
+      resource_id: providerId,
+      metadata: {
+        practice_id: practiceId,
+        target_provider_email: provider.email,
+        was_assigned_to: provider.rural_practice_id,
+      },
+    })
+  } catch { /* best-effort */ }
+
+  return res.status(200).json({ ok: true, practice_id: practiceId, provider_id: providerId })
 }

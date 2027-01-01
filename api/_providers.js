@@ -189,6 +189,17 @@ const UPDATE_ALLOWLIST = new Set([
   // buckets. Non-empty array = provider only sees consults whose derived
   // bucket matches. See api/_consult-bucket.js for bucket values.
   'allowed_consult_buckets',
+  // SouthLink / PHO practice scoping (2026-12-09 schema). Admin sets this
+  // to attach a provider to a single rural practice — their queue filters
+  // to that practice's consults only. NULL = Tere-employed provider, sees
+  // full pool (minus overflow routing rules). See api/_get-queue.js:54-61
+  // for the enforcement.
+  'rural_practice_id',
+  'is_external_practice_gp',
+  // Practice-manager role (2027-01-02 migration). Non-clinical; unlocks
+  // read-only /practice-admin view scoped to their rural_practice_id.
+  // MUST be paired with rural_practice_id or the UI has nothing to show.
+  'is_practice_manager',
 ])
 
 // Subset of UPDATE_ALLOWLIST that a provider can edit on their OWN row via
