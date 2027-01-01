@@ -14,6 +14,10 @@
 --     enrol TOTP before reaching /practice-admin.
 --   - is_active = TRUE             → account can sign in.
 --
+-- Uses a SELECT-then-UPDATE/INSERT branch instead of ON CONFLICT because
+-- providers.email has no UNIQUE constraint (admin policy — duplicate emails
+-- are disallowed at the app layer via _providers.js, not the DB).
+--
 -- Practice attachment:
 --   The DO block below attaches her to the first SouthLink rural_practice it
 --   finds (by joining rural_practices → pho_contracts WHERE slug =
@@ -66,43 +70,59 @@ BEGIN
   -- 3. Insert or update Jennifer's provider row.
   --    Throwaway pin_hash — must_change_password=TRUE forces a reset or
   --    /forgot-password flow before she can reach /practice-admin.
-  INSERT INTO providers (
-    email,
-    first_name,
-    last_name,
-    pin_hash,
-    must_change_password,
-    is_active,
-    is_provider,
-    is_admin,
-    is_supervisor,
-    is_billing_admin,
-    is_practice_manager,
-    rural_practice_id,
-    mfa_enabled
-  ) VALUES (
-    'jennifer.ruffell@southlink.co.nz',
-    'Jennifer',
-    'Ruffell',
-    '$2b$12$TSuAW7H8J3BfyToarS4xEeDqfJ.YwUSizcIoSS02qGzfZjqg03/jS',
-    TRUE,
-    TRUE,
-    FALSE,
-    FALSE,
-    FALSE,
-    FALSE,
-    TRUE,
-    v_practice_id,
-    FALSE
-  )
-  ON CONFLICT (email) DO UPDATE SET
-    first_name          = EXCLUDED.first_name,
-    last_name           = EXCLUDED.last_name,
-    is_active           = TRUE,
-    is_practice_manager = TRUE,
-    rural_practice_id   = v_practice_id;
+  DECLARE
+    v_existing_id uuid;
+  BEGIN
+    SELECT id INTO v_existing_id
+      FROM providers
+      WHERE LOWER(email) = LOWER('jennifer.ruffell@southlink.co.nz')
+      LIMIT 1;
 
-  RAISE NOTICE 'Jennifer Ruffell seeded as practice manager for rural_practice_id=%', v_practice_id;
+    IF v_existing_id IS NULL THEN
+      INSERT INTO providers (
+        email,
+        first_name,
+        last_name,
+        pin_hash,
+        must_change_password,
+        is_active,
+        is_provider,
+        is_admin,
+        is_supervisor,
+        is_billing_admin,
+        is_practice_manager,
+        rural_practice_id,
+        mfa_enabled
+      ) VALUES (
+        'jennifer.ruffell@southlink.co.nz',
+        'Jennifer',
+        'Ruffell',
+        '$2b$12$TSuAW7H8J3BfyToarS4xEeDqfJ.YwUSizcIoSS02qGzfZjqg03/jS',
+        TRUE,
+        TRUE,
+        FALSE,
+        FALSE,
+        FALSE,
+        FALSE,
+        TRUE,
+        v_practice_id,
+        FALSE
+      );
+      RAISE NOTICE 'Inserted Jennifer Ruffell as practice manager for rural_practice_id=%', v_practice_id;
+    ELSE
+      -- Row already exists — update role + practice attachment only. Don't
+      -- clobber pin_hash, must_change_password, mfa_enabled if she's already
+      -- set them up.
+      UPDATE providers SET
+        first_name          = 'Jennifer',
+        last_name           = 'Ruffell',
+        is_active           = TRUE,
+        is_practice_manager = TRUE,
+        rural_practice_id   = v_practice_id
+      WHERE id = v_existing_id;
+      RAISE NOTICE 'Updated existing Jennifer Ruffell (id=%) → practice manager for rural_practice_id=%', v_existing_id, v_practice_id;
+    END IF;
+  END;
 END $$;
 
 COMMIT;
