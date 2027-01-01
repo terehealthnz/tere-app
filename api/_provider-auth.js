@@ -280,5 +280,22 @@ export default async function handler(req, res) {
   }).catch(() => {})
 
   const { pin: _pin, pin_hash: _hash, mfa_secret_encoded: _sec, ...safe } = provider
+
+  // SouthLink / PHO: attach the practice name when the provider is scoped
+  // to one. The provider shell renders a "Working for <Practice>" banner
+  // so a SouthLink GP can see which fleet they're signed into without an
+  // extra round-trip on every page. rural_practices is small + cached —
+  // one lookup per login is negligible.
+  if (safe.rural_practice_id) {
+    try {
+      const { data: rp } = await supabase
+        .from('rural_practices')
+        .select('name')
+        .eq('id', safe.rural_practice_id)
+        .maybeSingle()
+      if (rp?.name) safe.rural_practice_name = rp.name
+    } catch {}
+  }
+
   res.json({ provider: safe, sessionId, mfaBypassedByTrust: trustedDeviceSkip, trustDeviceIssued })
 }

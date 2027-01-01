@@ -1551,6 +1551,11 @@ export default function ProviderApp() {
   const displayName   = sessionStorage.getItem('providerDisplayName') || 'Provider'
   const isAdmin       = sessionStorage.getItem('providerIsAdmin') === 'true'
   const provColor     = sessionStorage.getItem('providerColor') || TEAL
+  // SouthLink / PHO: if the provider is scoped to a single rural practice
+  // their queue only shows that practice's consults. Show a banner so they
+  // know which practice they're working for — avoids a "why is my queue
+  // empty" support ticket when their practice has no waiting consults.
+  const ruralPracticeName = sessionStorage.getItem('providerRuralPracticeName') || ''
   // Queue participation flags. Default canWorkAcute=true keeps every
   // existing provider in the acute queue tab without a login round-trip
   // (even if the session was created before the migration ran).
@@ -1790,6 +1795,16 @@ export default function ProviderApp() {
     <div style={{ height:'100dvh', background:'#F7F5F0', display:'flex', flexDirection:'column', fontFamily:FF, userSelect:'none', WebkitUserSelect:'none', position:'relative', overflow:'hidden' }}>
       {/* Practice/onboarding mode banner (hidden in live mode) */}
       <PracticeModeBanner />
+
+      {/* Practice-scoped provider banner — fires when rural_practice_id is
+          set on the signed-in provider. Purely informational; queue scoping
+          is enforced server-side in _get-queue.js. */}
+      {ruralPracticeName && (
+        <div style={{ background:'#0F766E', color:'white', padding:'.5rem 1rem', fontSize:'.8125rem', fontWeight:600, display:'flex', alignItems:'center', justifyContent:'center', gap:6, flexShrink:0, fontFamily:FF }}>
+          <span style={{ opacity:.7, fontWeight:500 }}>Working for</span>
+          <span>{ruralPracticeName}</span>
+        </div>
+      )}
 
       {/* Offline banner */}
       {!isOnline && (
