@@ -305,6 +305,7 @@ async function handlePost(req, res, auth) {
   if (action === 'create_scheduled_appointment')  return handleCreateScheduledAppointment(req, res, auth, body)
   if (action === 'cancel_scheduled_appointment')  return handleCancelScheduledAppointment(req, res, auth, body)
   if (action === 'submit_support_ticket')         return handleSubmitSupportTicket(req, res, auth, body)
+  if (action === 'reassign_triage_consult')       return handleReassignTriageConsult(req, res, auth, body)
 
   return res.status(400).json({ error: 'Unknown action.' })
 }
@@ -1873,4 +1874,100 @@ async function handleSubmitSupportTicket(req, res, auth, body) {
   } catch { /* best-effort */ }
 
   return res.status(200).json({ ok: true, email_sent: emailOk })
+}
+
+// ─── reassign_triage_consult ───────────────────────────────────────────────
+//
+// Reassign an acute/triage consult to a different GP (or clear the assignment
+// so it re-enters the pool) from the practice-admin queue page.
+//
+// Body:
+//   practice_id     uuid (required, for authz scoping)
+//   consultation_id uuid (required)
+//   new_provider_id uuid | null (null = clear the assignment)
+//
+// Authz: tiered via resolveAuthzTier. Cross-practice guard: the consult's
+// rural_practice_id must match practice_id, AND (if new_provider_id is set)
+// the target provider must be attached to that same practice. Blocks 409 on
+// consults that have already left the waiting state (in_progress / completed /
+// abandoned) — at that point the provider shouldn't be swapped out from under.
+async function handleReassignTriageConsult(req, res, auth, body) {
+  const practiceId = String(body.practice_id || '').trim()
+  const consultId  = String(body.consultation_id || '').trim()
+  const newProviderId = body.new_provider_id ? String(body.new_provider_id).trim() : null
+
+  if (!practiceId || !consultId) {
+    return res.status(400).json({ error: 'practice_id and consultation_id required' })
+  }
+
+  const supabase = admin()
+
+  const { data: practice, error: pErr } = await supabase
+    .from('rural_practices')
+    .select('id, name, pho_contract_id')
+    .eq('id', practiceId)
+    .maybeSingle()
+  if (pErr) return res.status(500).json({ error: pErr.message })
+  if (!practice) return res.status(404).json({ error: 'Practice not found' })
+
+  const actor = auth.provider
+  const authzTier = resolveAuthzTier(actor, practice)
+  if (!authzTier) {
+    return res.status(403).json({ error: 'Not authorised to reassign consults at this practice' })
+  }
+
+  const { data: consult, error: cErr } = await supabase
+    .from('consultations')
+    .select('id, rural_practice_id, status, provider_id, consult_type')
+    .eq('id', consultId)
+    .maybeSingle()
+  if (cErr) return res.status(500).json({ error: cErr.message })
+  if (!consult) return res.status(404).json({ error: 'Consultation not found' })
+  if (consult.rural_practice_id !== practiceId) {
+    return res.status(403).json({ error: 'Consultation is not attached to this practice' })
+  }
+  if (consult.status !== 'waiting') {
+    return res.status(409).json({ error: `Cannot reassign a consult in status '${consult.status}' — only 'waiting' consults can be reassigned` })
+  }
+
+  if (newProviderId) {
+    const { data: target, error: tErr } = await supabase
+      .from('providers')
+      .select('id, rural_practice_id, is_active, is_provider')
+      .eq('id', newProviderId)
+      .maybeSingle()
+    if (tErr) return res.status(500).json({ error: tErr.message })
+    if (!target) return res.status(404).json({ error: 'Target GP not found' })
+    if (!target.is_active) return res.status(409).json({ error: 'Target GP is not active' })
+    if (!target.is_provider) return res.status(409).json({ error: 'Target is not a GP' })
+    if (target.rural_practice_id !== practiceId) {
+      return res.status(403).json({ error: 'Target GP is not attached to this practice' })
+    }
+  }
+
+  const { error: upErr } = await supabase
+    .from('consultations')
+    .update({ provider_id: newProviderId })
+    .eq('id', consultId)
+  if (upErr) {
+    console.error('[reassign_triage_consult] update failed:', upErr)
+    return res.status(500).json({ error: 'Could not reassign consult' })
+  }
+
+  try {
+    await supabase.from('audit_logs').insert({
+      event_type: 'triage_consult_reassigned',
+      provider_id: actor.id,
+      resource_type: 'consultation',
+      resource_id: consultId,
+      metadata: {
+        practice_id: practiceId,
+        from_provider_id: consult.provider_id,
+        to_provider_id: newProviderId,
+        authz_tier: authzTier,
+      },
+    })
+  } catch { /* best-effort */ }
+
+  return res.status(200).json({ ok: true })
 }

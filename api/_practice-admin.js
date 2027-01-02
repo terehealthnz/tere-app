@@ -376,7 +376,7 @@ async function handleTriageQueue(req, res, supabase, practiceId) {
   // chief_complaint / patient_nhi / patient_phone / patient_email are NOT loaded.
   const { data: rows, error } = await supabase
     .from('consultations')
-    .select('id, created_at, status, provider_id, consult_type, patient_first_name, patient_last_name, patient_dob')
+    .select('id, created_at, status, provider_id, consult_type, intake_source, patient_first_name, patient_last_name, patient_dob')
     .eq('rural_practice_id', practiceId)
     .eq('is_practice', false)
     .in('status', ['waiting', 'in_progress'])
@@ -392,6 +392,10 @@ async function handleTriageQueue(req, res, supabase, practiceId) {
   // PHI hand-off point. Like handleConsults, this is the ONLY place PHI-shape
   // columns are translated to client-shape. A name/DOB/NHI/phone/email/free-text
   // pass-through here is a BREACH.
+  //
+  // provider_id is exposed so the reassign modal on /practice-admin/queue can
+  // target a specific consult — not PHI (it's an internal UUID). intake_source
+  // is a non-PHI enum ('receptionist' / 'phone' / 'practice_admin_manual' / etc).
   const queue = (rows || []).map(r => {
     const start = r.created_at ? new Date(r.created_at).getTime() : null
     const waitMinutes = (start && Number.isFinite(start))
@@ -402,6 +406,8 @@ async function handleTriageQueue(req, res, supabase, practiceId) {
       created_at:              r.created_at,
       status:                  r.status,
       consult_type:            r.consult_type || 'acute',
+      intake_source:           r.intake_source || null,
+      provider_id:             r.provider_id   || null,
       patient_initials:        initialsFor(r.patient_first_name, r.patient_last_name),
       patient_age:             ageFromDob(r.patient_dob),
       assigned_provider_name:  r.provider_id ? (providerNames.get(r.provider_id) || null) : null,

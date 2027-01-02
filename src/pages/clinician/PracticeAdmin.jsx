@@ -603,6 +603,12 @@ export default function PracticeAdmin() {
 
   // Click-to-jump helper for SectionRail.
   function jumpTo(id) {
+    // Two nav items are promoted to full pages: Triage queue and Appointments.
+    // Clicking them navigates; everything else is still a scroll anchor on this
+    // same page. Keeps the simple items fast while giving the high-traffic
+    // surfaces their own routes.
+    if (id === 'triage')       { navigate('/practice-admin/queue'); return }
+    if (id === 'appointments') { navigate('/practice-admin/appointments'); return }
     setActive(id)
     const el = document.getElementById(id)
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })

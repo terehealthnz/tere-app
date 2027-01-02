@@ -136,6 +136,8 @@ const AdminPartnerNetworks      = lazy(() => import('./pages/clinician/AdminPart
 const AdminPartnerNetworkDetail = lazy(() => import('./pages/clinician/AdminPartnerNetworkDetail'))
 const AdminPracticeStaff        = lazy(() => import('./pages/clinician/AdminPracticeStaff'))
 const PracticeAdmin       = lazy(() => import('./pages/clinician/PracticeAdmin'))
+const PracticeAdminQueue  = lazy(() => import('./pages/clinician/PracticeAdminQueue'))
+const PracticeAdminAppointments = lazy(() => import('./pages/clinician/PracticeAdminAppointments'))
 // GP PMS parity (2026-12-12 — six parallel agent builds)
 const AdminAppointments    = lazy(() => import('./pages/clinician/AdminAppointments'))
 const AdminImmunisations   = lazy(() => import('./pages/clinician/AdminImmunisations'))
@@ -428,7 +430,9 @@ export default function App() {
         <Route path="/clinician/rural-shifts" element={<MyRuralShifts />} />
         <Route path="/clinician/rural-queue"  element={<MyRuralQueue />} />
         <Route path="/clinician/pho-coordinator" element={<PhoCoordinator />} />
-        <Route path="/practice-admin"         element={<PracticeAdmin />} />
+        <Route path="/practice-admin"              element={<PracticeAdmin />} />
+        <Route path="/practice-admin/queue"        element={<PracticeAdminQueue />} />
+        <Route path="/practice-admin/appointments" element={<PracticeAdminAppointments />} />
         <Route path="/gp/:slug"               element={<GpCoverLanding />} />
         <Route path="/gp/:slug/book"          element={<GpCoverBook />} />
         <Route path="/gp/:slug/join"          element={<GpCoverJoin />} />
