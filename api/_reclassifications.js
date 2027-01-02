@@ -23,9 +23,13 @@ export default async function handler(req, res) {
 
   const supabase = admin()
 
+  // consultations has patient_first_name + patient_last_name — NOT patient_name.
+  // Earlier version of this file selected patient_name and the whole endpoint
+  // 500'd silently, which crashed the Admin → ACC → Reclassifications panel
+  // (2027-01-02 incident). Derive a display name after the select below.
   const cols = [
     'id', 'created_at', 'completed_at',
-    'patient_first_name', 'patient_name', 'patient_nhi', 'patient_email',
+    'patient_first_name', 'patient_last_name', 'patient_nhi', 'patient_email',
     'provider_id', 'provider_display_name',
     'consultation_type', 'employer_paid', 'employer_name',
     'acc_provider_declined_at', 'acc_provider_declined_by', 'acc_provider_decline_reason',
@@ -63,6 +67,10 @@ export default async function handler(req, res) {
 
   const rows = (data || []).map(r => ({
     ...r,
+    // Convenience field for the UI — Admin surface already renders unmasked
+    // for is_admin / is_billing_admin roles. Downstream consumers that want
+    // the split still have patient_first_name + patient_last_name.
+    patient_name: [r.patient_first_name, r.patient_last_name].filter(Boolean).join(' ').trim() || null,
     declined_by_name: providerMap[r.acc_provider_declined_by] || null,
   }))
 

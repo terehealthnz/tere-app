@@ -133,15 +133,19 @@ export default async function handler(req, res) {
     const targetId = (req.query?.provider_id || '').toString()
     if (targetId) extraAuditMetadata.target_provider_id = targetId
   }
-  try {
-    await supabase.from('audit_logs').insert({
-      event_type: AUDIT_EVENT_TYPE_BY_ACTION[action] || 'practice_admin_view',
-      provider_id: p.id,
-      resource_type: 'rural_practice',
-      resource_id: practiceId,
-      metadata: { action, practice_id: practiceId, ...extraAuditMetadata },
-    })
-  } catch { /* swallow — see note above */ }
+  // Fire-and-forget. Previously awaited, adding ~100-200ms to every page
+  // load (noticeable on /practice-admin/queue + /appointments per Patrick
+  // 2027-01-02). The access is already authenticated + gated above, so we
+  // don't need the audit insert to complete before serving the response —
+  // the insert reaches the DB on its own tick and surfaces on the nightly
+  // audit-gap cron if it ever fails.
+  supabase.from('audit_logs').insert({
+    event_type: AUDIT_EVENT_TYPE_BY_ACTION[action] || 'practice_admin_view',
+    provider_id: p.id,
+    resource_type: 'rural_practice',
+    resource_id: practiceId,
+    metadata: { action, practice_id: practiceId, ...extraAuditMetadata },
+  }).then(() => {}, () => {})
 
   if (action === 'summary')                return handleSummary(req, res, supabase, practiceId)
   if (action === 'consults')               return handleConsults(req, res, supabase, practiceId)
