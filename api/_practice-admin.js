@@ -411,9 +411,15 @@ async function handleProviders(req, res, supabase, practiceId) {
   // across practices. Projection is the minimum the UI needs to render
   // "Dr Smith · Provider · last active 5 min ago" — no email / admin
   // flags / credential numbers / supervisor links.
+  //
+  // `id` is exposed so the Remove + Resend-invite row actions on the
+  // PracticeAdmin surface can target a specific provider; it's already
+  // the primary key, not PHI. `must_change_password` is exposed so the
+  // UI can surface "Resend invite" on providers who never completed
+  // their first-login password reset — boolean flag, not credential.
   const { data: rows, error } = await supabase
     .from('providers')
-    .select('first_name, last_name, is_practice_manager, is_provider, last_seen_at')
+    .select('id, first_name, last_name, is_practice_manager, is_provider, last_seen_at, must_change_password')
     .eq('rural_practice_id', practiceId)
     .eq('is_active', true)
     .order('last_name', { ascending: true })

@@ -325,6 +325,16 @@ export default function PracticeAdmin() {
   const [inviteRole, setInviteRole] = useState(null) // null | 'practice_admin' | 'practice_provider'
   const [toast, setToast] = useState(null)
   const [reloadTick, setReloadTick] = useState(0)
+  // Row-action state for the Team table. `removeTarget` is the provider row
+  // pending confirm-remove; `resendTarget` is the provider row pending the
+  // rotate-PIN confirm. `resendResult` carries the fresh PIN once the server
+  // returns, rendered in a copy-to-clipboard box (same UX as invite result).
+  // `rowBusyId` disables both buttons on whichever row is mid-flight so the
+  // user can't fire remove + resend back-to-back on the same provider.
+  const [removeTarget, setRemoveTarget] = useState(null)
+  const [resendTarget, setResendTarget] = useState(null)
+  const [resendResult, setResendResult] = useState(null)
+  const [rowBusyId, setRowBusyId]       = useState(null)
   const [active, setActive] = useState('overview')
   const [loadedAt, setLoadedAt] = useState(null)
   // Ticker that forces "Updated Ns ago" to re-render every second without
@@ -336,6 +346,100 @@ export default function PracticeAdmin() {
   function showToast(text, ms = 3000) {
     setToast(text)
     setTimeout(() => setToast(null), ms)
+  }
+
+  // Signed-in provider_id — used to hide the self-remove button on the
+  // caller's own row as defence-in-depth. Server also 409s on self-unassign;
+  // this just keeps the footgun off the screen.
+  const signedInProviderId = (() => {
+    try { return typeof window !== 'undefined' ? sessionStorage.getItem('providerId') : null }
+    catch { return null }
+  })()
+
+  // POST to /api/admin-practices with { action: 'unassign_provider', ... }.
+  // The server enforces tiered authz + self-unassign guard; this client-side
+  // confirm + row hiding is only a UX nicety.
+  async function confirmRemove() {
+    if (!removeTarget) return
+    if (!practice?.id) return
+    // Defence-in-depth: if the confirm target somehow became the caller
+    // (shouldn't, since we hide the button), bail before firing.
+    if (signedInProviderId && removeTarget.id === signedInProviderId) {
+      setRemoveTarget(null)
+      showToast('You cannot remove yourself from a practice.')
+      return
+    }
+    setRowBusyId(removeTarget.id)
+    try {
+      const res = await apiFetch('/api/admin-practices', {
+        method: 'POST',
+        body: JSON.stringify({
+          action:      'unassign_provider',
+          practice_id: practice.id,
+          provider_id: removeTarget.id,
+        }),
+      })
+      if (res.ok) {
+        const name = `${removeTarget.first_name || ''} ${removeTarget.last_name || ''}`.trim() || 'Provider'
+        setRemoveTarget(null)
+        showToast(`${name} removed from ${practiceName}.`)
+        setReloadTick(t => t + 1)
+        return
+      }
+      let msg = `HTTP ${res.status}`
+      try { const body = await res.json(); if (body?.error) msg = body.error } catch {}
+      if (res.status === 409) {
+        showToast(msg)
+      } else if (res.status === 403) {
+        showToast('Not authorised.')
+      } else {
+        showToast(`Could not remove: ${msg}`)
+      }
+      setRemoveTarget(null)
+    } catch {
+      showToast('Network error. Try again.')
+      setRemoveTarget(null)
+    } finally {
+      setRowBusyId(null)
+    }
+  }
+
+  // POST to /api/admin-practices with { action: 'resend_practice_staff_invite', ... }.
+  // On success the server returns a fresh temp PIN which we render in a
+  // copy-to-clipboard box — same UX as the invite success screen.
+  async function confirmResend() {
+    if (!resendTarget) return
+    setRowBusyId(resendTarget.id)
+    try {
+      const res = await apiFetch('/api/admin-practices', {
+        method: 'POST',
+        body: JSON.stringify({
+          action:      'resend_practice_staff_invite',
+          provider_id: resendTarget.id,
+        }),
+      })
+      if (res.ok) {
+        const body = await res.json().catch(() => ({}))
+        setResendResult({
+          provider: resendTarget,
+          initial_pin: body.initial_pin,
+        })
+        setResendTarget(null)
+        setReloadTick(t => t + 1)
+        return
+      }
+      let msg = `HTTP ${res.status}`
+      try { const body = await res.json(); if (body?.error) msg = body.error } catch {}
+      if (res.status === 403)      showToast('Not authorised.')
+      else if (res.status === 409) showToast(msg)
+      else                         showToast(`Could not resend: ${msg}`)
+      setResendTarget(null)
+    } catch {
+      showToast('Network error. Try again.')
+      setResendTarget(null)
+    } finally {
+      setRowBusyId(null)
+    }
   }
 
   useEffect(() => {
@@ -518,6 +622,47 @@ export default function PracticeAdmin() {
             showToast(`Invite sent to ${email}`)
             setReloadTick(t => t + 1)
           }}
+        />
+      )}
+
+      {removeTarget && (
+        <ConfirmDialog
+          tone="danger"
+          title="Remove from practice?"
+          body={
+            <>
+              Remove <strong>{`${removeTarget.first_name || ''} ${removeTarget.last_name || ''}`.trim() || 'this provider'}</strong> from <strong>{practiceName}</strong>?
+              {' '}They'll lose access immediately. You cannot remove yourself.
+            </>
+          }
+          confirmLabel={rowBusyId === removeTarget.id ? 'Removing…' : 'Remove'}
+          busy={rowBusyId === removeTarget.id}
+          onCancel={() => setRemoveTarget(null)}
+          onConfirm={confirmRemove}
+        />
+      )}
+
+      {resendTarget && (
+        <ConfirmDialog
+          tone="warn"
+          title="Resend invite?"
+          body={
+            <>
+              Resending the invite rotates <strong>{`${resendTarget.first_name || ''} ${resendTarget.last_name || ''}`.trim() || 'this provider'}</strong>'s temp PIN and sends a fresh welcome email. The previous PIN stops working. Continue?
+            </>
+          }
+          confirmLabel={rowBusyId === resendTarget.id ? 'Resending…' : 'Resend invite'}
+          busy={rowBusyId === resendTarget.id}
+          onCancel={() => setResendTarget(null)}
+          onConfirm={confirmResend}
+        />
+      )}
+
+      {resendResult && (
+        <ResendResultDialog
+          provider={resendResult.provider}
+          initialPin={resendResult.initial_pin}
+          onClose={() => setResendResult(null)}
         />
       )}
 
@@ -825,6 +970,12 @@ export default function PracticeAdmin() {
                     </div>
                   }
                 >
+                  {/* Self-action guard banner — the "you cannot remove yourself"
+                      rule applies equally to the invite flow (the server also
+                      blocks inviting yourself by email on unique constraint). */}
+                  <div style={{ background: '#FEF3C7', border: '1px solid #FDE68A', borderRadius: 4, padding: '.4rem .625rem', fontSize: '.7rem', color: '#92400E', marginBottom: '.5rem' }}>
+                    You cannot remove or invite yourself. Ask another admin to change your own access.
+                  </div>
                   {team.length === 0 ? (
                     <div style={{ padding: '.75rem 0', fontSize: '.8125rem', color: GREY, fontStyle: 'italic' }}>
                       No team members on file.
@@ -836,13 +987,23 @@ export default function PracticeAdmin() {
                         { key: 'role',       label: 'Role',       width: '14rem' },
                         { key: 'flag',       label: '',           width: '9rem' },
                         { key: 'lastActive', label: 'Last active', width: '8rem' },
+                        { key: 'actions',    label: 'Actions',     width: '13rem' },
                       ]}
                       rows={team.map((p, i) => {
                         const name = `${p.first_name || ''} ${p.last_name || ''}`.trim() || '—'
                         const isAdminRow    = p.is_practice_manager === true
                         const isProviderRow = p.is_provider === true && !isAdminRow
+                        // Hide row actions on the signed-in caller's own row.
+                        // Server 409s on self-unassign too — this is defence-
+                        // in-depth to keep the footgun off the screen.
+                        const isSelf        = signedInProviderId && p.id && p.id === signedInProviderId
+                        const busy          = rowBusyId === p.id
+                        // Always offer Resend (it's idempotent — rotates the
+                        // PIN either way). Only hint at "never signed in" on
+                        // providers whose must_change_password is still TRUE.
+                        const neverSignedIn = p.must_change_password === true
                         return {
-                          key: i,
+                          key: p.id || i,
                           cells: {
                             name:       <span style={{ fontWeight: 700, color: NAVY }}>{name}</span>,
                             role:       <span style={{ color: GREY }}>{roleLabel(p)}</span>,
@@ -852,6 +1013,42 @@ export default function PracticeAdmin() {
                                 ? <span style={{ background: '#D1FAE5', color: GREEN,     padding: '1px 6px', borderRadius: 2, fontSize: '.625rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '.04em' }}>Practice GP</span>
                                 : <span style={{ color: '#9CA3AF', fontSize: '.6875rem' }}>—</span>,
                             lastActive: <span style={{ fontFamily: MONO, color: GREY, fontSize: '.6875rem' }}>{fmtLastSeen(p.last_seen_at)}</span>,
+                            actions: isSelf
+                              ? <span style={{ color: '#9CA3AF', fontSize: '.6875rem', fontStyle: 'italic' }}>You</span>
+                              : (
+                                <div style={{ display: 'flex', gap: '.25rem', flexWrap: 'wrap' }}>
+                                  <button
+                                    type="button"
+                                    disabled={busy || !p.id}
+                                    onClick={() => setResendTarget(p)}
+                                    title={neverSignedIn ? 'This user has never signed in — rotate their temp PIN and re-send the welcome email.' : 'Rotate their temp PIN and re-send the welcome email.'}
+                                    style={{
+                                      background: 'white', color: GREY, border: `1px solid ${BORDER}`,
+                                      borderRadius: 3, padding: '.15rem .45rem',
+                                      fontFamily: FF, fontSize: '.625rem', fontWeight: 700,
+                                      textTransform: 'uppercase', letterSpacing: '.04em',
+                                      cursor: busy ? 'wait' : 'pointer', opacity: busy ? 0.6 : 1,
+                                    }}
+                                  >
+                                    Resend invite
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy || !p.id}
+                                    onClick={() => setRemoveTarget(p)}
+                                    title={`Remove ${name} from ${practiceName}.`}
+                                    style={{
+                                      background: 'white', color: RED, border: `1px solid ${RED}`,
+                                      borderRadius: 3, padding: '.15rem .45rem',
+                                      fontFamily: FF, fontSize: '.625rem', fontWeight: 700,
+                                      textTransform: 'uppercase', letterSpacing: '.04em',
+                                      cursor: busy ? 'wait' : 'pointer', opacity: busy ? 0.6 : 1,
+                                    }}
+                                  >
+                                    Remove
+                                  </button>
+                                </div>
+                              ),
                           },
                         }
                       })}
@@ -1129,6 +1326,114 @@ function PracticeAdminInviteModal({ practiceId, practiceName, role, onClose, onI
             </div>
           </div>
         )}
+      </div>
+    </div>
+  )
+}
+
+// ConfirmDialog
+// -----------------------------------------------------------------------------
+// Minimal two-button modal used for Remove + Resend confirms on the Team table.
+// `tone='danger'` flips the confirm button red. The backdrop click + Escape key
+// both cancel unless the action is in flight (busy=true), matching the invite
+// modal's guard.
+function ConfirmDialog({ title, body, confirmLabel, tone = 'warn', busy, onCancel, onConfirm }) {
+  useEffect(() => {
+    function onEsc(e) { if (e.key === 'Escape' && !busy) onCancel() }
+    document.addEventListener('keydown', onEsc)
+    return () => document.removeEventListener('keydown', onEsc)
+  }, [onCancel, busy])
+
+  const confirmBg = tone === 'danger' ? RED : TEAL
+
+  return (
+    <div onClick={busy ? undefined : onCancel}
+      style={{ position: 'fixed', inset: 0, background: 'rgba(13,43,69,.4)', zIndex: 9100, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '3rem 1rem', overflowY: 'auto' }}>
+      <div onClick={e => e.stopPropagation()}
+        style={{ background: 'white', borderRadius: 12, boxShadow: '0 24px 48px rgba(0,0,0,.2)', width: '100%', maxWidth: 420, padding: '1.25rem 1.5rem', fontFamily: FF, color: NAVY }}>
+        <h2 style={{ margin: '0 0 .625rem 0', fontSize: '1.05rem', color: tone === 'danger' ? RED : TEAL }}>{title}</h2>
+        <div style={{ fontSize: '.8125rem', color: NAVY, lineHeight: 1.5, marginBottom: '1rem' }}>
+          {body}
+        </div>
+        <div style={{ display: 'flex', gap: '.5rem', justifyContent: 'flex-end' }}>
+          <button type="button" onClick={onCancel} disabled={busy}
+            style={{ background: 'white', color: NAVY, border: `1px solid ${BORDER}`, padding: '.45rem .9rem', borderRadius: 6, fontWeight: 600, cursor: busy ? 'wait' : 'pointer', fontFamily: FF, fontSize: '.8125rem' }}>
+            Cancel
+          </button>
+          <button type="button" onClick={onConfirm} disabled={busy}
+            style={{ background: confirmBg, color: 'white', border: 'none', padding: '.45rem .9rem', borderRadius: 6, fontWeight: 700, cursor: busy ? 'wait' : 'pointer', fontFamily: FF, fontSize: '.8125rem', opacity: busy ? 0.75 : 1 }}>
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ResendResultDialog
+// -----------------------------------------------------------------------------
+// Success screen after a successful resend_practice_staff_invite. Mirrors the
+// invite modal's result pane: shows the fresh temp PIN in a copy-to-clipboard
+// box and names the provider it applies to. Backdrop click does NOT dismiss —
+// the user should actively click Done so they register the previous-PIN-dead
+// warning.
+function ResendResultDialog({ provider, initialPin, onClose }) {
+  const [copied, setCopied] = useState(false)
+  const name = `${provider?.first_name || ''} ${provider?.last_name || ''}`.trim() || 'this provider'
+
+  useEffect(() => {
+    function onEsc(e) { if (e.key === 'Escape') onClose() }
+    document.addEventListener('keydown', onEsc)
+    return () => document.removeEventListener('keydown', onEsc)
+  }, [onClose])
+
+  async function copyPin() {
+    if (!initialPin) return
+    try {
+      await navigator.clipboard.writeText(initialPin)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {}
+  }
+
+  return (
+    <div
+      style={{ position: 'fixed', inset: 0, background: 'rgba(13,43,69,.4)', zIndex: 9100, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '3rem 1rem', overflowY: 'auto' }}>
+      <div
+        style={{ background: 'white', borderRadius: 12, boxShadow: '0 24px 48px rgba(0,0,0,.2)', width: '100%', maxWidth: 460, padding: '1.25rem 1.5rem', fontFamily: FF, color: NAVY }}>
+        <h2 style={{ margin: '0 0 .5rem 0', fontSize: '1.125rem', color: TEAL }}>Invite resent to {name}</h2>
+        <div style={{ background: '#F0FDF4', border: '1px solid #86EFAC', borderRadius: 8, padding: '.6rem .75rem', marginBottom: '.75rem' }}>
+          <div style={{ color: GREEN, fontSize: '.75rem', lineHeight: 1.4 }}>
+            Emailed also. Previous PIN no longer works.
+          </div>
+        </div>
+
+        {initialPin && (
+          <div style={{ background: '#FEFCE8', border: '1px solid #FDE68A', borderRadius: 8, padding: '.75rem .875rem', marginBottom: '1rem' }}>
+            <div style={{ fontSize: '.6875rem', color: GREY, textTransform: 'uppercase', letterSpacing: '.02em', fontWeight: 700, marginBottom: '.4rem' }}>
+              New temporary password (one-shot backup)
+            </div>
+            <div style={{ display: 'flex', gap: '.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+              <code style={{ background: 'white', padding: '.4rem .625rem', borderRadius: 6, fontSize: '1rem', fontWeight: 700, letterSpacing: '.15em', color: NAVY, fontFamily: MONO }}>
+                {initialPin}
+              </code>
+              <button type="button" onClick={copyPin}
+                style={{ background: 'white', color: NAVY, border: `1px solid ${BORDER}`, padding: '.35rem .65rem', borderRadius: 6, fontWeight: 600, cursor: 'pointer', fontFamily: FF, fontSize: '.75rem' }}>
+                {copied ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+            <div style={{ fontSize: '.6875rem', color: GREY, marginTop: '.4rem' }}>
+              Share securely only if the welcome email bounces. This password won't be shown again.
+            </div>
+          </div>
+        )}
+
+        <div style={{ display: 'flex', gap: '.5rem', justifyContent: 'flex-end' }}>
+          <button type="button" onClick={onClose}
+            style={{ background: TEAL, color: 'white', border: 'none', padding: '.5rem 1rem', borderRadius: 8, fontWeight: 600, cursor: 'pointer', fontFamily: FF, fontSize: '.8125rem' }}>
+            Done
+          </button>
+        </div>
       </div>
     </div>
   )

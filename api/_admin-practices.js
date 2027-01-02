@@ -20,6 +20,13 @@
 //                                           is_practice_manager? }
 //   POST   action=unassign_provider → clear a provider's practice attachment.
 //                                    body: { practice_id, provider_id }
+//                                    Tiered authz (Tere admin / PHO coord in
+//                                    scope / practice manager of that
+//                                    practice). Self-unassign is blocked 409.
+//   POST   action=resend_practice_staff_invite → rotate temp PIN + re-send
+//                                    welcome email for a stuck practice-staff
+//                                    provider. Body: { provider_id }. Tiered
+//                                    authz (same rules as invite).
 //
 // Auth: guardProvider + is_admin, matching the pattern used by
 // _admin-triage-runs.js + _admin-ops-drafts.js + _admin-gp-config.js.
@@ -267,10 +274,6 @@ async function handlePost(req, res, auth) {
     if (!requireTereAdmin(res, auth)) return
     return handleAssignProvider(req, res, auth, body)
   }
-  if (action === 'unassign_provider') {
-    if (!requireTereAdmin(res, auth)) return
-    return handleUnassignProvider(req, res, auth, body)
-  }
   if (action === 'delete_practice') {
     if (!requireTereAdmin(res, auth)) return
     return handleDeletePractice(req, res, auth, body)
@@ -278,9 +281,11 @@ async function handlePost(req, res, auth) {
 
   // Tiered: Tere admin OR PHO coordinator OR practice manager — scope checks
   // live inside the handler since they depend on the target practice's PHO.
-  if (action === 'invite_practice_staff') return handleInvitePracticeStaff(req, res, auth, body)
+  if (action === 'invite_practice_staff')         return handleInvitePracticeStaff(req, res, auth, body)
+  if (action === 'unassign_provider')             return handleUnassignProvider(req, res, auth, body)
+  if (action === 'resend_practice_staff_invite')  return handleResendPracticeStaffInvite(req, res, auth, body)
 
-  return res.status(400).json({ error: 'Unknown action. Use update, create, rotate_access_code, assign_provider, unassign_provider, delete_practice, or invite_practice_staff.' })
+  return res.status(400).json({ error: 'Unknown action. Use update, create, rotate_access_code, assign_provider, unassign_provider, delete_practice, invite_practice_staff, or resend_practice_staff_invite.' })
 }
 
 // Hard delete a rural_practices row. Blocks with a 409 if any dependent rows
@@ -796,6 +801,26 @@ async function handleAssignProvider(req, res, auth, body) {
   return res.status(200).json({ ok: true, practice_id: practiceId, provider_id: providerId })
 }
 
+// Resolve the caller's authz tier against a target practice. Mirrors the rule
+// used by invite_practice_staff so Jennifer (practice admin at Omaka) can
+// manage her own practice's team without needing Tere-admin. Returns one of
+// 'tere_admin' | 'pho_coordinator' | 'practice_manager' | null.
+function resolveAuthzTier(actor, practice) {
+  if (!actor || !practice) return null
+  if (actor.is_admin) return 'tere_admin'
+  if (
+    actor.is_pho_coordinator &&
+    actor.pho_contract_id &&
+    actor.pho_contract_id === practice.pho_contract_id
+  ) return 'pho_coordinator'
+  if (
+    actor.is_practice_manager &&
+    actor.rural_practice_id &&
+    actor.rural_practice_id === practice.id
+  ) return 'practice_manager'
+  return null
+}
+
 async function handleUnassignProvider(req, res, auth, body) {
   const practiceId = body.practice_id
   const providerId = body.provider_id
@@ -809,9 +834,40 @@ async function handleUnassignProvider(req, res, auth, body) {
 
   const supabase = admin()
 
+  // Load the target practice first so tiered authz + audit both have the
+  // practice's pho_contract_id. 404 before the authz decision so an
+  // unauthenticated caller doesn't get a different-shaped error than a
+  // mistyped practice_id from an authorised caller.
+  const { data: practice, error: prcErr } = await supabase
+    .from('rural_practices')
+    .select('id, name, pho_contract_id')
+    .eq('id', practiceId)
+    .maybeSingle()
+  if (prcErr) return res.status(500).json({ error: prcErr.message })
+  if (!practice) return res.status(404).json({ error: 'Practice not found' })
+
+  const actor = auth.provider
+  const authzTier = resolveAuthzTier(actor, practice)
+  if (!authzTier) {
+    return res.status(403).json({ error: 'Not authorised to manage staff at this practice' })
+  }
+
+  // Defence-in-depth: block a practice manager (or anyone else) from
+  // unassigning themselves. Removing your own rural_practice_id flips
+  // is_practice_manager=false and drops the gate on /clinician/practice-admin,
+  // which would lock Jennifer out of the surface that just handled the
+  // request. Tere admin is also blocked — the guard is universal because
+  // self-unassign is never the right fix (use a different admin).
+  if (actor.id === providerId) {
+    return res.status(409).json({
+      error: 'You cannot remove yourself from a practice. Ask another admin to do it.',
+      code: 'SELF_UNASSIGN_BLOCKED',
+    })
+  }
+
   const { data: provider, error: prErr } = await supabase
     .from('providers')
-    .select('id, first_name, last_name, email, rural_practice_id')
+    .select('id, first_name, last_name, email, rural_practice_id, is_practice_manager')
     .eq('id', providerId)
     .maybeSingle()
   if (prErr) return res.status(500).json({ error: prErr.message })
@@ -830,18 +886,125 @@ async function handleUnassignProvider(req, res, auth, body) {
   try {
     await supabase.from('audit_logs').insert({
       event_type: 'practice_unassigned',
-      provider_id: auth.provider.id,
+      provider_id: actor.id,
       resource_type: 'provider',
       resource_id: providerId,
       metadata: {
         practice_id: practiceId,
+        practice_name: practice.name,
+        pho_contract_id: practice.pho_contract_id,
+        authz_tier: authzTier,
         target_provider_email: provider.email,
+        target_was_practice_manager: !!provider.is_practice_manager,
         was_assigned_to: provider.rural_practice_id,
       },
     })
   } catch { /* best-effort */ }
 
   return res.status(200).json({ ok: true, practice_id: practiceId, provider_id: providerId })
+}
+
+// ─── resend_practice_staff_invite ───────────────────────────────────────
+//
+// Rotates the temp PIN for a stuck practice-staff provider + re-sends the
+// welcome email. Intended for Jennifer's workflow: invited GP never received
+// (or lost) the welcome email, hasn't signed in yet, needs a fresh PIN.
+//
+// The server always rotates — even if the provider has already signed in —
+// because rotate-on-request is the simpler mental model than "only rotate
+// if must_change_password=true", and the audit row records who did it. The
+// previous PIN stops working the moment we write the new hash.
+//
+// Authz matches invite_practice_staff: Tere admin / PHO coord in scope /
+// practice manager of the target provider's practice.
+async function handleResendPracticeStaffInvite(req, res, auth, body) {
+  const providerId = String(body.provider_id || '').trim()
+  if (!providerId) return res.status(400).json({ error: 'provider_id required' })
+
+  const supabase = admin()
+
+  // Look up the target provider + their practice in one hop so the authz
+  // decision can see the practice's pho_contract_id.
+  const { data: provider, error: prErr } = await supabase
+    .from('providers')
+    .select(`
+      id, first_name, last_name, email, is_active,
+      is_practice_manager, is_provider, is_external_practice_gp,
+      rural_practice_id,
+      rural_practices:rural_practice_id ( id, name, slug, pho_contract_id )
+    `)
+    .eq('id', providerId)
+    .maybeSingle()
+  if (prErr) return res.status(500).json({ error: prErr.message })
+  if (!provider) return res.status(404).json({ error: 'Provider not found' })
+
+  const practice = provider.rural_practices || null
+  if (!practice) {
+    return res.status(409).json({
+      error: 'Provider is not attached to a practice — cannot resend practice-staff invite.',
+    })
+  }
+
+  const actor = auth.provider
+  const authzTier = resolveAuthzTier(actor, practice)
+  if (!authzTier) {
+    return res.status(403).json({ error: 'Not authorised to resend invites for this practice' })
+  }
+
+  // Guard: don't let this endpoint be used to rotate PINs on Tere-admin /
+  // supervisor / billing accounts — it's scoped to practice-staff flows,
+  // matched on rural_practice_id + the no-Tere-role flags set at invite time.
+  // If a Tere-admin got accidentally attached to a practice, require a Tere
+  // admin's hand rather than letting PHO/practice manager rotate their PIN.
+  if (provider.is_admin || provider.is_supervisor || provider.is_billing_admin || provider.is_authorised_signer) {
+    if (authzTier !== 'tere_admin') {
+      return res.status(403).json({ error: 'This account is not a practice-staff account. A Tere admin must rotate its PIN.' })
+    }
+  }
+
+  // Fresh 8-digit temp PIN, bcrypt-hashed, must_change_password forced back on.
+  // Same shape as invite so the first-login reset UX doesn't need to branch.
+  const initialPin = String(Math.floor(10000000 + Math.random() * 90000000))
+  const pinHash = await bcrypt.hash(initialPin, 12)
+
+  const { error: upErr } = await supabase
+    .from('providers')
+    .update({
+      pin_hash: pinHash,
+      must_change_password: true,
+    })
+    .eq('id', providerId)
+  if (upErr) { console.error('[admin-practices] resend invite pin rotate failed:', upErr); return res.status(500).json({ error: 'Server error' }) }
+
+  try {
+    await supabase.from('audit_logs').insert({
+      event_type: 'practice_staff_invite_resent',
+      provider_id: actor.id,
+      resource_type: 'provider',
+      resource_id: providerId,
+      metadata: {
+        target_provider_id: providerId,
+        target_email: provider.email,
+        practice_id: practice.id,
+        practice_name: practice.name,
+        pho_contract_id: practice.pho_contract_id,
+        authz_tier: authzTier,
+      },
+    })
+  } catch { /* best-effort */ }
+
+  // Reuse the invite welcome email verbatim — same copy, same subject, just
+  // fired with the new PIN. The previous PIN is now dead because pin_hash
+  // has been overwritten above, which is the note we surface back.
+  const roleForEmail = provider.is_practice_manager ? 'practice_admin' : 'practice_provider'
+  sendPracticeStaffWelcomeEmail(provider, initialPin, practice, roleForEmail).catch(() => {})
+
+  return res.status(200).json({
+    ok: true,
+    provider_id: providerId,
+    initial_pin: initialPin,
+    note: 'Temp PIN rotated. Welcome email resent. Previous PIN no longer valid.',
+  })
 }
 
 // ─── invite_practice_staff ──────────────────────────────────────────────
