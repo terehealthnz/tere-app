@@ -76,13 +76,26 @@ function fmtDateNZ(iso) {
   } catch { return '—' }
 }
 
+// sessionStorage cache — mirrors PracticeAdminQueue so both pages share the
+// same shell-painted-instantly UX on navigation between them.
+function cachedPractice() {
+  try { return JSON.parse(sessionStorage.getItem('practiceAdminCache.practice') || 'null') } catch { return null }
+}
+function cachedProviders() {
+  try { return JSON.parse(sessionStorage.getItem('practiceAdminCache.providers') || 'null') || [] } catch { return [] }
+}
+function cachePractice(p)   { try { sessionStorage.setItem('practiceAdminCache.practice',   JSON.stringify(p || null)) } catch {} }
+function cacheProviders(ps) { try { sessionStorage.setItem('practiceAdminCache.providers', JSON.stringify(ps || []))   } catch {} }
+
 export default function PracticeAdminAppointments() {
   const navigate = useNavigate()
+  const cachedP  = useMemo(() => cachedPractice(), [])
+  const cachedPR = useMemo(() => cachedProviders(), [])
   const [loading, setLoading]     = useState(true)
   const [gateError, setGateError] = useState(null)
   const [error, setError]         = useState(null)
-  const [practice, setPractice]   = useState(null)
-  const [providers, setProviders] = useState([])
+  const [practice, setPractice]   = useState(cachedP)
+  const [providers, setProviders] = useState(cachedPR.filter(p => p.is_provider))
   const [weekStart, setWeekStart] = useState(() => mondayOfCurrentNzWeek())
   const [appts, setAppts]         = useState([])
   const [scheduleOpen, setScheduleOpen] = useState(false)
@@ -127,8 +140,12 @@ export default function PracticeAdminAppointments() {
         }
         const [s, p] = await Promise.all([sRes.json(), pRes.json()])
         if (cancelled) return
-        setPractice(s?.practice || null)
-        setProviders(Array.isArray(p?.providers) ? p.providers.filter(pp => pp.is_provider) : [])
+        const freshPractice  = s?.practice || null
+        const freshProviders = Array.isArray(p?.providers) ? p.providers : []
+        setPractice(freshPractice)
+        setProviders(freshProviders.filter(pp => pp.is_provider))
+        cachePractice(freshPractice)
+        cacheProviders(freshProviders)
       } catch {
         if (!cancelled) setError('Connection error. Please try again.')
       } finally {

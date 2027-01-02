@@ -69,14 +69,33 @@ function statusPillStyle(status) {
   return { bg: '#DBEAFE', color: '#1E3A8A' }  // waiting
 }
 
+// sessionStorage cache — hydrates practice + providers instantly on repeat
+// navigation so the shell paints without waiting on the summary + providers
+// round-trips. Queue is ALWAYS fresh-fetched (that's the whole point of the
+// page). Cache survives tab lifetime; cleared on sign-out (not wired here,
+// providerLogout should be the one to clear it).
+function cachedPractice() {
+  try { return JSON.parse(sessionStorage.getItem('practiceAdminCache.practice') || 'null') } catch { return null }
+}
+function cachedProviders() {
+  try { return JSON.parse(sessionStorage.getItem('practiceAdminCache.providers') || 'null') || [] } catch { return [] }
+}
+function cachePractice(p)   { try { sessionStorage.setItem('practiceAdminCache.practice',   JSON.stringify(p || null)) } catch {} }
+function cacheProviders(ps) { try { sessionStorage.setItem('practiceAdminCache.providers', JSON.stringify(ps || []))   } catch {} }
+
 export default function PracticeAdminQueue() {
   const navigate = useNavigate()
+  // Queue always starts loading. Practice + providers hydrate from sessionStorage
+  // so the shell (header, metrics skeleton, nav) paints on tick 0 without
+  // waiting on the 3-call Promise.all. Background refresh keeps them current.
+  const cachedP = useMemo(() => cachedPractice(), [])
+  const cachedPR = useMemo(() => cachedProviders(), [])
   const [loading, setLoading]       = useState(true)
   const [gateError, setGateError]   = useState(null)
   const [error, setError]           = useState(null)
-  const [practice, setPractice]     = useState(null)
+  const [practice, setPractice]     = useState(cachedP)
   const [queue, setQueue]           = useState([])
-  const [providers, setProviders]   = useState([])
+  const [providers, setProviders]   = useState(cachedPR)
   const [loadedAt, setLoadedAt]     = useState(null)
 
   const [sortKey, setSortKey]       = useState('wait_desc')  // wait_desc | wait_asc | age_desc | source
@@ -116,10 +135,15 @@ export default function PracticeAdminQueue() {
         }
         const [s, q, p] = await Promise.all([sRes.json(), qRes.json(), pRes.json()])
         if (cancelled) return
-        setPractice(s?.practice || null)
+        const freshPractice  = s?.practice || null
+        const freshProviders = Array.isArray(p?.providers) ? p.providers : []
+        setPractice(freshPractice)
         setQueue(Array.isArray(q?.queue) ? q.queue : [])
-        setProviders(Array.isArray(p?.providers) ? p.providers : [])
+        setProviders(freshProviders)
         setLoadedAt(new Date())
+        // Refresh sessionStorage so the NEXT navigation paints from cache.
+        cachePractice(freshPractice)
+        cacheProviders(freshProviders)
       } catch {
         if (!cancelled) setError('Connection error. Please try again.')
       } finally {
@@ -274,8 +298,10 @@ export default function PracticeAdminQueue() {
 
         {practice && (
           <>
-            {/* Live metrics bar */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 0, border: `1px solid ${BORDER}`, borderRadius: 4, overflow: 'hidden', background: 'white', marginBottom: '.75rem' }}>
+            {/* Live metrics bar — sticky under the top nav so "In queue"
+                stays visible while scrolling the row list. Z above the table
+                header but below modal overlays. */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 0, border: `1px solid ${BORDER}`, borderRadius: 4, overflow: 'hidden', background: 'white', marginBottom: '.75rem', position: 'sticky', top: 56, zIndex: 5, boxShadow: '0 2px 4px rgba(13,43,69,.04)' }}>
               <MetricCell label="In queue"       value={metrics.total} />
               <MetricCell label="Longest wait"   value={fmtWait(metrics.longest)} tone={metrics.longest >= 60 ? 'warn' : metrics.longest >= 30 ? 'warn' : undefined} />
               <MetricCell label="Avg wait"       value={fmtWait(metrics.avg)} />
