@@ -98,10 +98,10 @@ export default async function handler(req, res) {
   const VALID_ACTIONS = new Set([
     'summary', 'consults', 'providers',
     'triage_queue', 'scheduled_appointments',
-    'provider_activity',
+    'provider_activity', 'provider_week_appointments',
   ])
   if (!VALID_ACTIONS.has(action)) {
-    return res.status(400).json({ error: 'action must be summary, consults, providers, triage_queue, scheduled_appointments, or provider_activity' })
+    return res.status(400).json({ error: 'action must be summary, consults, providers, triage_queue, scheduled_appointments, provider_activity, or provider_week_appointments' })
   }
 
   const supabase = admin()
@@ -122,6 +122,7 @@ export default async function handler(req, res) {
     triage_queue:           'practice_admin_triage_queue_view',
     scheduled_appointments: 'practice_admin_appointments_view',
     provider_activity:      'practice_admin_provider_activity_view',
+    provider_week_appointments: 'practice_admin_provider_week_view',
   }
   // provider_activity carries an extra target_provider_id; we stamp that
   // into metadata so any MOU / HIPC query can tell who looked at whom.
@@ -146,6 +147,62 @@ export default async function handler(req, res) {
   if (action === 'triage_queue')           return handleTriageQueue(req, res, supabase, practiceId)
   if (action === 'scheduled_appointments') return handleScheduledAppointments(req, res, supabase, practiceId)
   if (action === 'provider_activity')      return handleProviderActivity(req, res, supabase, practiceId, p)
+  if (action === 'provider_week_appointments') return handleProviderWeekAppointments(req, res, supabase, practiceId)
+}
+
+// Week-view appointments for one GP at this practice. Returns every
+// appointments_gp row for (provider_id, week_start..+7d) so the Schedule
+// modal can render booked slots in the calendar grid. Strictly no PHI —
+// returns slot times + booking_status only.
+//
+// Query: provider_id=<uuid>&week_start=YYYY-MM-DD
+//
+// Authz: outer gate already proved caller is a practice manager at
+// `practiceId`. This handler adds the cross-practice guard: the target
+// provider's rural_practice_id must match the actor's practiceId, so a
+// practice manager at clinic A cannot probe clinic B's schedule.
+async function handleProviderWeekAppointments(req, res, supabase, practiceId) {
+  const providerId = (req.query?.provider_id || '').toString().trim()
+  const weekStart  = (req.query?.week_start  || '').toString().trim()
+  if (!/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(providerId)) {
+    return res.status(400).json({ error: 'provider_id must be a UUID' })
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(weekStart)) {
+    return res.status(400).json({ error: 'week_start must be YYYY-MM-DD' })
+  }
+
+  const { data: target, error: tErr } = await supabase
+    .from('providers')
+    .select('id, rural_practice_id')
+    .eq('id', providerId)
+    .maybeSingle()
+  if (tErr) return res.status(500).json({ error: tErr.message })
+  if (!target || target.rural_practice_id !== practiceId) {
+    return res.status(403).json({ error: 'Provider is not attached to your practice' })
+  }
+
+  // Week window: weekStart is NZ-local Monday at 00:00, inclusive. +7d is the
+  // exclusive end. Compose as +12:00 — DST drift of up to 1h at the boundary
+  // is acceptable because we over-fetch (next-day overlap is harmless).
+  const startIso = `${weekStart}T00:00:00+12:00`
+  const endMs    = Date.parse(startIso) + 7 * 24 * 3600 * 1000
+  if (!Number.isFinite(Date.parse(startIso)) || !Number.isFinite(endMs)) {
+    return res.status(400).json({ error: 'invalid week_start' })
+  }
+  const endIso = new Date(endMs).toISOString()
+
+  const { data: rows, error } = await supabase
+    .from('appointments_gp')
+    .select('id, slot_start, slot_end, booking_status')
+    .eq('provider_id', providerId)
+    .gte('slot_start', startIso)
+    .lt('slot_start', endIso)
+    .not('booking_status', 'in', '(cancelled,no_show)')
+    .order('slot_start', { ascending: true })
+
+  if (error) return res.status(500).json({ error: error.message })
+
+  return res.status(200).json({ appointments: rows || [] })
 }
 
 // Build a Map<provider_id, "Dr Firstname Lastname"> for the set of provider

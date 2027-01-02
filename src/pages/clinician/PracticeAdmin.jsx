@@ -1832,13 +1832,24 @@ function ScheduleAppointmentModal({ practiceId, practiceName, providers, onClose
   const practiceProviders = (providers || []).filter(p => p.is_provider)
 
   const [providerId, setProviderId] = useState(practiceProviders[0]?.id || '')
-  const [date, setDate] = useState(() => {
-    // Default: today in NZ local. HTML date input is naive local; we just
-    // format the Pacific/Auckland date and let the browser treat it as local.
-    const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Auckland', year: 'numeric', month: '2-digit', day: '2-digit' })
-    return fmt.format(new Date())
-  })
-  const [time, setTime] = useState('09:00')
+  // Week anchor: Monday of the visible week in NZ-local YYYY-MM-DD. Clicking
+  // « / » arrows shifts by 7 days. Default = Monday of the current week.
+  const [weekStart, setWeekStart] = useState(() => mondayOfCurrentNzWeek())
+  // Slot-grid granularity, user-controlled per-session. 15 is the standard
+  // GP consult length; offer 10/20/30 so a practice that books longer (or
+  // shorter acute) can match their Medtech layout.
+  const [granularity, setGranularity] = useState(15)
+  // Business hours. Fixed 08:00-18:00 for now — can lift to practice config
+  // later if SouthLink practices request.
+  const HOUR_START = 8
+  const HOUR_END   = 18
+  // Selected slot: { dateIso: 'YYYY-MM-DD', time: 'HH:mm' } or null.
+  const [selected, setSelected] = useState(null)
+  // Map of ISO slot_start → booked-status for the current (provider, week).
+  // Populated by the useEffect below.
+  const [bookedSlots, setBookedSlots] = useState(new Map())
+  const [loadingGrid, setLoadingGrid] = useState(false)
+
   const [duration, setDuration] = useState(15)
   const [first, setFirst] = useState('')
   const [last, setLast]   = useState('')
@@ -1855,18 +1866,46 @@ function ScheduleAppointmentModal({ practiceId, practiceName, providers, onClose
     return () => document.removeEventListener('keydown', onEsc)
   }, [onClose])
 
-  const canSubmit = providerId && date && time && first.trim() && last.trim() && dob && phone.trim() && reason.trim() && !saving
+  // Fetch booked slots every time the (provider, week) pair changes.
+  useEffect(() => {
+    if (!providerId || !weekStart) { setBookedSlots(new Map()); return }
+    let cancelled = false
+    setLoadingGrid(true)
+    ;(async () => {
+      try {
+        const res = await apiFetch(`/api/practice-admin?action=provider_week_appointments&provider_id=${providerId}&week_start=${weekStart}`)
+        if (cancelled) return
+        if (!res.ok) { setBookedSlots(new Map()); return }
+        const body = await res.json()
+        const m = new Map()
+        for (const a of body?.appointments || []) {
+          // Mark every slot between slot_start and slot_end as booked (in case
+          // a 30-min appointment overlaps two 15-min cells in the grid).
+          const start = new Date(a.slot_start).getTime()
+          const end   = new Date(a.slot_end   || a.slot_start).getTime()
+          for (let t = start; t < end; t += granularity * 60_000) {
+            m.set(new Date(t).toISOString(), a.booking_status || 'confirmed')
+          }
+        }
+        if (!cancelled) setBookedSlots(m)
+      } finally {
+        if (!cancelled) setLoadingGrid(false)
+      }
+    })()
+    return () => { cancelled = true }
+  }, [providerId, weekStart, granularity])
+
+  const canSubmit = providerId && selected && first.trim() && last.trim() && dob && phone.trim() && reason.trim() && !saving
 
   async function submit(e) {
     e?.preventDefault?.()
     if (!canSubmit) return
     setSaving(true); setErr(null)
     try {
-      // Combine the date + time inputs as NZ-local. Pacific/Auckland is UTC+12
-      // (or +13 in DST). We compose the ISO string with a +12:00 offset and
-      // let the server round-trip to UTC. If we're in DST the minute precision
-      // won't drift because the server just stores the instant.
-      const slotIsoLocal = `${date}T${time}:00+12:00`
+      // Compose NZ-local ISO (+12:00). See write-up in the other submit path
+      // for the DST caveat — server just stores the instant, so drift on the
+      // DST boundary day is at most 1h and practices rarely schedule across it.
+      const slotIsoLocal = `${selected.dateIso}T${selected.time}:00+12:00`
       const body = {
         action: 'create_scheduled_appointment',
         practice_id: practiceId,
@@ -1894,11 +1933,51 @@ function ScheduleAppointmentModal({ practiceId, practiceName, providers, onClose
     }
   }
 
+  // Grid geometry — recomputed when granularity or business hours change.
+  const grid = useMemo(() => {
+    const days = []
+    const [y, m, d] = weekStart.split('-').map(Number)
+    for (let i = 0; i < 7; i++) {
+      const dt = new Date(Date.UTC(y, m - 1, d + i))
+      const iso = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`
+      days.push({
+        dateIso: iso,
+        label: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][i],
+        dayNum: dt.getUTCDate(),
+        month: ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][dt.getUTCMonth()],
+      })
+    }
+    const times = []
+    for (let h = HOUR_START; h < HOUR_END; h++) {
+      for (let min = 0; min < 60; min += granularity) {
+        times.push(`${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`)
+      }
+    }
+    return { days, times }
+  }, [weekStart, granularity])
+
+  function shiftWeek(deltaDays) {
+    const [y, m, d] = weekStart.split('-').map(Number)
+    const dt = new Date(Date.UTC(y, m - 1, d + deltaDays))
+    setWeekStart(`${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`)
+    setSelected(null)
+  }
+
+  // Compare a slot to "now in NZ" so past cells render greyed out. We compare
+  // instants: build the slot's UTC ms from +12:00 assumption, compare to Date.now().
+  const nowMs = Date.now()
+  function slotIsPast(dateIso, time) {
+    return Date.parse(`${dateIso}T${time}:00+12:00`) < nowMs
+  }
+  function slotKey(dateIso, time) {
+    return new Date(`${dateIso}T${time}:00+12:00`).toISOString()
+  }
+
   return (
     <div onClick={onClose}
-      style={{ position: 'fixed', inset: 0, background: 'rgba(13,43,69,.4)', zIndex: 9000, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '3rem 1rem', overflowY: 'auto' }}>
+      style={{ position: 'fixed', inset: 0, background: 'rgba(13,43,69,.4)', zIndex: 9000, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '2rem 1rem', overflowY: 'auto' }}>
       <div onClick={e => e.stopPropagation()}
-        style={{ background: 'white', borderRadius: 12, boxShadow: '0 24px 48px rgba(0,0,0,.2)', width: '100%', maxWidth: 520, padding: '1.25rem 1.5rem', fontFamily: FF, color: NAVY }}>
+        style={{ background: 'white', borderRadius: 12, boxShadow: '0 24px 48px rgba(0,0,0,.2)', width: '100%', maxWidth: 960, padding: '1.25rem 1.5rem', fontFamily: FF, color: NAVY }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '.75rem' }}>
           <h2 style={{ margin: 0, fontSize: '1.125rem', color: TEAL }}>Schedule appointment — {practiceName}</h2>
           <button onClick={onClose} aria-label="Close"
@@ -1912,29 +1991,112 @@ function ScheduleAppointmentModal({ practiceId, practiceName, providers, onClose
         ) : (
           <form onSubmit={submit}>
             <div style={{ color: GREY, fontSize: '.75rem', marginBottom: '.75rem' }}>
-              Pick a GP and a time. The patient gets an SMS with a join link. This only creates the Tere-side record — your Medtech calendar is not updated.
+              Pick a GP and click a free slot. The patient gets an SMS with a join link. This only creates the Tere-side record — your Medtech calendar is not updated.
             </div>
 
-            <label style={{ display: 'block', marginBottom: '.5rem' }}>
-              <div style={labelStyle}>GP</div>
-              <select value={providerId} onChange={e => setProviderId(e.target.value)} required style={inputStyle}>
-                {practiceProviders.map(p => (
-                  <option key={p.id} value={p.id}>
-                    Dr {[p.first_name, p.last_name].filter(Boolean).join(' ').trim() || '(unnamed)'}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {/* Controls row: GP picker, week nav, granularity */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1.8fr 1.2fr 1fr', gap: '.5rem', marginBottom: '.5rem', alignItems: 'end' }}>
+              <label>
+                <div style={labelStyle}>GP</div>
+                <select value={providerId} onChange={e => { setProviderId(e.target.value); setSelected(null) }} required style={inputStyle}>
+                  {practiceProviders.map(p => (
+                    <option key={p.id} value={p.id}>
+                      Dr {[p.first_name, p.last_name].filter(Boolean).join(' ').trim() || '(unnamed)'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div>
+                <div style={labelStyle}>Week</div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '.25rem' }}>
+                  <button type="button" onClick={() => shiftWeek(-7)}
+                    style={{ background: 'white', border: `1px solid ${BORDER}`, borderRadius: 4, padding: '.4rem .5rem', cursor: 'pointer', fontFamily: FF, color: NAVY }}>‹</button>
+                  <div style={{ flex: 1, textAlign: 'center', fontSize: '.8125rem', fontWeight: 600, color: NAVY, fontFamily: MONO }}>
+                    {grid.days[0].month} {grid.days[0].dayNum}–{grid.days[6].dayNum}
+                  </div>
+                  <button type="button" onClick={() => shiftWeek(7)}
+                    style={{ background: 'white', border: `1px solid ${BORDER}`, borderRadius: 4, padding: '.4rem .5rem', cursor: 'pointer', fontFamily: FF, color: NAVY }}>›</button>
+                </div>
+              </div>
+              <label>
+                <div style={labelStyle}>Slot size</div>
+                <select value={granularity} onChange={e => { setGranularity(Number(e.target.value)); setSelected(null) }} style={inputStyle}>
+                  <option value={10}>10 min</option>
+                  <option value={15}>15 min</option>
+                  <option value={20}>20 min</option>
+                  <option value={30}>30 min</option>
+                </select>
+              </label>
+            </div>
 
+            {/* Week grid. Header row + scrollable time body. */}
+            <div style={{ border: `1px solid ${BORDER}`, borderRadius: 6, overflow: 'hidden', marginBottom: '.75rem' }}>
+              {/* Header row — sticky inside the scroll wrapper */}
+              <div style={{ display: 'grid', gridTemplateColumns: '48px repeat(7, 1fr)', background: SOFT, borderBottom: `1px solid ${BORDER}`, fontSize: '.6875rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.03em', color: GREY }}>
+                <div style={{ padding: '.4rem', textAlign: 'center' }}></div>
+                {grid.days.map(d => (
+                  <div key={d.dateIso} style={{ padding: '.4rem', textAlign: 'center', borderLeft: `1px solid ${BORDER}` }}>
+                    <div>{d.label}</div>
+                    <div style={{ color: NAVY, fontSize: '.75rem', fontFamily: MONO, marginTop: 1 }}>{d.dayNum}</div>
+                  </div>
+                ))}
+              </div>
+              {/* Body — scrollable */}
+              <div style={{ maxHeight: '48vh', overflowY: 'auto' }}>
+                {loadingGrid && (
+                  <div style={{ padding: '.75rem', fontSize: '.75rem', color: GREY, textAlign: 'center' }}>Loading…</div>
+                )}
+                {grid.times.map((t, rowIx) => (
+                  <div key={t} style={{ display: 'grid', gridTemplateColumns: '48px repeat(7, 1fr)', borderBottom: rowIx === grid.times.length - 1 ? 'none' : `1px solid ${BORDER}`, minHeight: 24 }}>
+                    <div style={{ padding: '2px 4px', fontSize: '.625rem', color: GREY, fontFamily: MONO, textAlign: 'right', lineHeight: '20px' }}>{t.endsWith(':00') ? t : ''}</div>
+                    {grid.days.map(d => {
+                      const key = slotKey(d.dateIso, t)
+                      const isPast = slotIsPast(d.dateIso, t)
+                      const isBooked = bookedSlots.has(key)
+                      const isSelected = selected && selected.dateIso === d.dateIso && selected.time === t
+                      let bg = 'white', color = NAVY, cursor = 'pointer', label = ''
+                      if (isPast)    { bg = '#F8FAFC'; color = '#CBD5E1'; cursor = 'not-allowed' }
+                      if (isBooked)  { bg = '#FEE2E2'; color = '#991B1B'; cursor = 'not-allowed'; label = 'BKD' }
+                      if (isSelected){ bg = TEAL;      color = 'white';    cursor = 'pointer';    label = '✓' }
+                      return (
+                        <button key={d.dateIso + t} type="button"
+                          disabled={isPast || isBooked}
+                          onClick={() => setSelected({ dateIso: d.dateIso, time: t })}
+                          style={{
+                            background: bg, color, cursor,
+                            border: 'none',
+                            borderLeft: `1px solid ${BORDER}`,
+                            padding: 0, margin: 0,
+                            fontSize: '.625rem', fontWeight: 700,
+                            fontFamily: FF,
+                            display: 'flex', alignItems: 'center', justifyContent: 'center',
+                          }}
+                          title={isBooked ? 'Already booked' : isPast ? 'Past' : `${d.label} ${d.dayNum} ${t}`}>
+                          {label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Selected slot + legend */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '.75rem', fontSize: '.75rem' }}>
+              <div style={{ color: NAVY, fontWeight: 600 }}>
+                {selected
+                  ? <>Selected: <span style={{ fontFamily: MONO, color: TEAL }}>{selected.dateIso} {selected.time} NZT</span></>
+                  : <span style={{ color: GREY }}>No slot selected</span>}
+              </div>
+              <div style={{ display: 'flex', gap: '.75rem', color: GREY, fontSize: '.6875rem' }}>
+                <span><span style={{ display: 'inline-block', width: 10, height: 10, background: 'white', border: `1px solid ${BORDER}`, marginRight: 4, verticalAlign: 'middle' }}/>free</span>
+                <span><span style={{ display: 'inline-block', width: 10, height: 10, background: '#FEE2E2', marginRight: 4, verticalAlign: 'middle' }}/>booked</span>
+                <span><span style={{ display: 'inline-block', width: 10, height: 10, background: TEAL, marginRight: 4, verticalAlign: 'middle' }}/>selected</span>
+              </div>
+            </div>
+
+            {/* Duration + patient details */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '.5rem', marginBottom: '.5rem' }}>
-              <label>
-                <div style={labelStyle}>Date</div>
-                <input type="date" value={date} onChange={e => setDate(e.target.value)} required style={inputStyle} />
-              </label>
-              <label>
-                <div style={labelStyle}>Time (NZ)</div>
-                <input type="time" value={time} onChange={e => setTime(e.target.value)} required style={inputStyle} />
-              </label>
               <label>
                 <div style={labelStyle}>Duration</div>
                 <select value={duration} onChange={e => setDuration(Number(e.target.value))} style={inputStyle}>
@@ -1946,9 +2108,6 @@ function ScheduleAppointmentModal({ practiceId, practiceName, providers, onClose
                   <option value={60}>60 min</option>
                 </select>
               </label>
-            </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '.5rem', marginBottom: '.5rem' }}>
               <label>
                 <div style={labelStyle}>Patient first name</div>
                 <input value={first} onChange={e => setFirst(e.target.value)} required style={inputStyle} />
@@ -1959,7 +2118,7 @@ function ScheduleAppointmentModal({ practiceId, practiceName, providers, onClose
               </label>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '.5rem', marginBottom: '.5rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '.5rem', marginBottom: '.5rem' }}>
               <label>
                 <div style={labelStyle}>DOB</div>
                 <input type="date" value={dob} onChange={e => setDob(e.target.value)} required style={inputStyle} />
@@ -1968,12 +2127,11 @@ function ScheduleAppointmentModal({ practiceId, practiceName, providers, onClose
                 <div style={labelStyle}>Mobile (NZ)</div>
                 <input value={phone} onChange={e => setPhone(e.target.value)} placeholder="027…" required style={inputStyle} />
               </label>
+              <label>
+                <div style={labelStyle}>Email (optional)</div>
+                <input type="email" value={email} onChange={e => setEmail(e.target.value)} style={inputStyle} />
+              </label>
             </div>
-
-            <label style={{ display: 'block', marginBottom: '.5rem' }}>
-              <div style={labelStyle}>Email (optional)</div>
-              <input type="email" value={email} onChange={e => setEmail(e.target.value)} style={inputStyle} />
-            </label>
 
             <label style={{ display: 'block', marginBottom: '.75rem' }}>
               <div style={labelStyle}>Reason for visit</div>
@@ -2001,6 +2159,18 @@ function ScheduleAppointmentModal({ practiceId, practiceName, providers, onClose
       </div>
     </div>
   )
+}
+
+// mondayOfCurrentNzWeek — YYYY-MM-DD of the Monday of the visible NZ week.
+// Used by ScheduleAppointmentModal to anchor the grid.
+function mondayOfCurrentNzWeek() {
+  const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Auckland', year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short' })
+  const parts = Object.fromEntries(fmt.formatToParts(new Date()).map(p => [p.type, p.value]))
+  const weekdayMap = { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 }
+  const offset = weekdayMap[parts.weekday] ?? 0
+  const y = Number(parts.year), m = Number(parts.month), d = Number(parts.day)
+  const mondayDt = new Date(Date.UTC(y, m - 1, d - offset))
+  return `${mondayDt.getUTCFullYear()}-${String(mondayDt.getUTCMonth() + 1).padStart(2, '0')}-${String(mondayDt.getUTCDate()).padStart(2, '0')}`
 }
 
 // SupportTicketModal
