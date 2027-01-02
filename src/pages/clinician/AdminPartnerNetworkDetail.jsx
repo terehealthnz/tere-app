@@ -579,7 +579,13 @@ export default function AdminPartnerNetworkDetail() {
 
           {/* BILLING MODEL */}
           <Section id="billing" title="Billing model" accent={TEAL}
-            subtitle="The commercial shape of this network's contract with Tere. Used by the monthly invoicing cron.">
+            subtitle="The commercial shape of this network's contract with Tere. Used by the monthly invoicing cron."
+            right={
+              <button onClick={() => setEditOpen(true)}
+                style={{ background: TEAL, color: 'white', border: 'none', padding: '.3rem .75rem', borderRadius: 6, fontSize: '.75rem', fontWeight: 700, cursor: 'pointer', fontFamily: FF }}>
+                Edit billing model
+              </button>
+            }>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 0, border: `1px solid ${BORDER}`, borderRadius: 4, overflow: 'hidden' }}>
               <OverviewStat label="Model" value={billingModelLabel(network.billing_model)} />
               <OverviewStat label="Platform fee" value={nzd(network.platform_fee_cents)} sub="per month" />
@@ -587,8 +593,7 @@ export default function AdminPartnerNetworkDetail() {
               <OverviewStat label="Overage" value={nzd(network.overage_cents_per_consult)} sub="per consult over cap" />
             </div>
             <div style={{ fontSize: '.6875rem', color: GREY, marginTop: '.5rem', lineHeight: 1.4 }}>
-              Modifications to this model need a contract amendment and happen outside Tere admin.
-              Contact the network owner (commercial) before editing.
+              Changes here update the contract row used by the monthly invoicing cron. Audited.
             </div>
           </Section>
 
