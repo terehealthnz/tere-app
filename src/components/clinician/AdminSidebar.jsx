@@ -99,6 +99,7 @@ const GROUPS = [
     icon: '🏥',
     items: [
       { label: 'Partner Networks',  type: 'route', value: '/clinician/admin/partner-networks' },
+      { label: 'Practice staff',    type: 'route', value: '/clinician/admin/practice-staff' },
       { label: 'Practices',         type: 'route', value: '/clinician/admin/practices' },
       { label: 'ARC / Rest homes',  type: 'tab',   value: 'arc' },
       { label: 'Partner Clinics',   type: 'tab',   value: 'partner_clinics' },

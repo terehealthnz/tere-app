@@ -27,6 +27,15 @@
 //                                    welcome email for a stuck practice-staff
 //                                    provider. Body: { provider_id }. Tiered
 //                                    authz (same rules as invite).
+//   GET    ?action=list_practice_staff → fleet-wide roster of every provider
+//                                    attached to a rural_practice (practice
+//                                    admins + practice GPs). Joins rural_practices
+//                                    + pho_contracts for grouping. Tere admin only.
+//   POST   action=update_practice_staff → patch editable identity fields on a
+//                                    practice-staff provider (first_name,
+//                                    last_name, email, is_active only — strict
+//                                    allowlist, never role flags). Tere admin
+//                                    only. Body: { provider_id, patch }.
 //
 // Auth: guardProvider + is_admin, matching the pattern used by
 // _admin-triage-runs.js + _admin-ops-drafts.js + _admin-gp-config.js.
@@ -125,7 +134,8 @@ async function handleGet(req, res, auth) {
   if (!requireTereAdmin(res, auth)) return
   const action = (req.query?.action || '').toString()
   if (action === 'detail') return handleDetail(req, res, auth)
-  if (action !== 'list') return res.status(400).json({ error: 'action=list or action=detail required' })
+  if (action === 'list_practice_staff') return handleListPracticeStaff(req, res, auth)
+  if (action !== 'list') return res.status(400).json({ error: 'action=list, detail, or list_practice_staff required' })
 
   const supabase = admin()
 
@@ -278,6 +288,12 @@ async function handlePost(req, res, auth) {
     if (!requireTereAdmin(res, auth)) return
     return handleDeletePractice(req, res, auth, body)
   }
+  // Identity edits on practice-staff providers. Tere-admin-only, narrow
+  // allowlist — NEVER accepts role flags or rural_practice_id through this path.
+  if (action === 'update_practice_staff') {
+    if (!requireTereAdmin(res, auth)) return
+    return handleUpdatePracticeStaff(req, res, auth, body)
+  }
 
   // Tiered: Tere admin OR PHO coordinator OR practice manager — scope checks
   // live inside the handler since they depend on the target practice's PHO.
@@ -285,7 +301,7 @@ async function handlePost(req, res, auth) {
   if (action === 'unassign_provider')             return handleUnassignProvider(req, res, auth, body)
   if (action === 'resend_practice_staff_invite')  return handleResendPracticeStaffInvite(req, res, auth, body)
 
-  return res.status(400).json({ error: 'Unknown action. Use update, create, rotate_access_code, assign_provider, unassign_provider, delete_practice, invite_practice_staff, or resend_practice_staff_invite.' })
+  return res.status(400).json({ error: 'Unknown action. Use update, create, rotate_access_code, assign_provider, unassign_provider, delete_practice, invite_practice_staff, resend_practice_staff_invite, or update_practice_staff.' })
 }
 
 // Hard delete a rural_practices row. Blocks with a 409 if any dependent rows
@@ -1183,4 +1199,266 @@ async function sendPracticeStaffWelcomeEmail(provider, initialPin, practice, rol
 
 function escHtml(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+}
+
+// ─── list_practice_staff ────────────────────────────────────────────────
+//
+// Fleet-wide roster of every provider attached to a rural_practice. This is
+// the missing "all practice admins + practice GPs across every PHO in one
+// place" view the Admin UI needs for ops review and compliance audits — avoids
+// drilling into each practice individually.
+//
+// Tere admin only (requireTereAdmin already gated by handleGet).
+//
+// Shape matches what AdminPracticeStaff.jsx expects: identity + status +
+// role + joined practice + PHO name/slug for grouping + last_seen_at (from
+// provider_sessions, same batch pattern used by handleDetail).
+async function handleListPracticeStaff(req, res, auth) {
+  const supabase = admin()
+
+  // Every provider row that's attached to a practice. Scope by
+  // rural_practice_id NOT NULL — an unattached provider is a Tere-clinician
+  // pool row, not practice staff, and does not belong on this list.
+  const { data: providerRows, error: prErr } = await supabase
+    .from('providers')
+    .select(`
+      id, first_name, last_name, email, is_active,
+      must_change_password, is_practice_manager, is_external_practice_gp,
+      rural_practice_id, created_at,
+      rural_practices:rural_practice_id (
+        id, name, slug,
+        pho_contracts:pho_contract_id ( id, name, slug )
+      )
+    `)
+    .not('rural_practice_id', 'is', null)
+    .order('last_name', { ascending: true })
+
+  if (prErr) return res.status(500).json({ error: prErr.message })
+
+  // Batch-pull latest provider_sessions row per provider for last_seen_at.
+  // Same N+1-avoidance pattern used in handleDetail above. Cap the fetch at
+  // a generous multiple of the staff count so the most-recent row per provider
+  // lands in the first page of the descending sort.
+  const providerIds = (providerRows || []).map(p => p.id)
+  const lastSeenByProvider = new Map()
+  if (providerIds.length > 0) {
+    const { data: sessionRows } = await supabase
+      .from('provider_sessions')
+      .select('provider_id, last_seen_at, started_at')
+      .in('provider_id', providerIds)
+      .order('last_seen_at', { ascending: false, nullsFirst: false })
+      .limit(providerIds.length * 5)
+    for (const sr of sessionRows || []) {
+      if (lastSeenByProvider.has(sr.provider_id)) continue
+      lastSeenByProvider.set(sr.provider_id, sr.last_seen_at || sr.started_at || null)
+    }
+  }
+
+  const staff = (providerRows || []).map(p => {
+    const practice = p.rural_practices || {}
+    const pho = practice.pho_contracts || {}
+    return {
+      id: p.id,
+      first_name: p.first_name,
+      last_name:  p.last_name,
+      email:      p.email,
+      is_active:  !!p.is_active,
+      must_change_password: !!p.must_change_password,
+      role: p.is_practice_manager ? 'practice_admin' : 'practice_provider',
+      practice_id:   practice.id || p.rural_practice_id,
+      practice_name: practice.name || null,
+      practice_slug: practice.slug || null,
+      pho_id:   pho.id   || null,
+      pho_name: pho.name || null,
+      pho_slug: pho.slug || null,
+      created_at:   p.created_at,
+      last_seen_at: lastSeenByProvider.get(p.id) || null,
+    }
+  })
+
+  // Final sort: practice name ASC, then last_name ASC. Secondary sort
+  // handled client-side for grouping; this keeps the default list stable.
+  staff.sort((a, b) => {
+    const aN = (a.practice_name || '').toLowerCase()
+    const bN = (b.practice_name || '').toLowerCase()
+    if (aN !== bN) return aN < bN ? -1 : 1
+    const aL = (a.last_name || '').toLowerCase()
+    const bL = (b.last_name || '').toLowerCase()
+    if (aL !== bL) return aL < bL ? -1 : 1
+    return 0
+  })
+
+  return res.status(200).json({ staff })
+}
+
+// ─── update_practice_staff ──────────────────────────────────────────────
+//
+// Patch editable identity fields on a practice-staff provider row. Opens the
+// narrow gap where Tere admin previously couldn't edit a practice admin /
+// GP's first name / last name / email / is_active after invite (the only path
+// was delete + re-invite).
+//
+// STRICT allowlist: first_name, last_name, email, is_active ONLY. Never
+// accepts role flags (is_practice_manager, is_external_practice_gp, is_admin,
+// is_provider, ...) or rural_practice_id or pin_hash — those belong to their
+// own dedicated endpoints (assign/unassign/resend-invite) with their own
+// authz + audit trails.
+//
+// Tere-admin-only — no tiered authz. Identity edits are sensitive and this
+// action is scoped narrowly enough that Tere admin is the right tier.
+//
+// Rejects if target provider has NO rural_practice_id — prevents this path
+// from becoming a backdoor to edit Tere clinicians / supervisors / billing
+// admins who live outside the practice-staff scope.
+const PRACTICE_STAFF_UPDATABLE = new Set(['first_name', 'last_name', 'email', 'is_active'])
+
+async function handleUpdatePracticeStaff(req, res, auth, body) {
+  const providerId = String(body.provider_id || '').trim()
+  const patchIn = body.patch
+  if (!providerId) return res.status(400).json({ error: 'provider_id required' })
+  if (!patchIn || typeof patchIn !== 'object') {
+    return res.status(400).json({ error: 'patch object required' })
+  }
+
+  // Strict allowlist — silently drops any key not in the set. Role flags /
+  // rural_practice_id / pin_hash / is_admin / is_supervisor etc are never
+  // passed through to the UPDATE. Defence-in-depth against a malformed or
+  // malicious client.
+  const patch = {}
+  for (const key of Object.keys(patchIn)) {
+    if (!PRACTICE_STAFF_UPDATABLE.has(key)) continue
+    patch[key] = patchIn[key]
+  }
+
+  // Validate is_active is boolean if present.
+  if ('is_active' in patch && typeof patch.is_active !== 'boolean') {
+    return res.status(400).json({ error: 'is_active must be boolean' })
+  }
+
+  // Trim + normalise string fields. Email lowercased to match invite path
+  // (providers are stored lowercased; the ilike uniqueness check below
+  // expects the same).
+  if ('first_name' in patch) {
+    if (typeof patch.first_name !== 'string') return res.status(400).json({ error: 'first_name must be string' })
+    patch.first_name = patch.first_name.trim()
+    if (!patch.first_name) return res.status(400).json({ error: 'first_name cannot be empty' })
+  }
+  if ('last_name' in patch) {
+    if (typeof patch.last_name !== 'string') return res.status(400).json({ error: 'last_name must be string' })
+    patch.last_name = patch.last_name.trim()
+    if (!patch.last_name) return res.status(400).json({ error: 'last_name cannot be empty' })
+  }
+  if ('email' in patch) {
+    if (typeof patch.email !== 'string') return res.status(400).json({ error: 'email must be string' })
+    patch.email = patch.email.trim().toLowerCase()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(patch.email)) {
+      return res.status(400).json({ error: 'valid email required' })
+    }
+  }
+
+  if (Object.keys(patch).length === 0) {
+    return res.status(400).json({ error: 'No updatable fields in patch' })
+  }
+
+  const supabase = admin()
+
+  // Load current row so we can enforce the practice-staff guard, audit-diff,
+  // and return the updated row projection in the response shape.
+  const { data: before, error: loadErr } = await supabase
+    .from('providers')
+    .select(`
+      id, first_name, last_name, email, is_active,
+      must_change_password, is_practice_manager, is_external_practice_gp,
+      rural_practice_id, created_at,
+      rural_practices:rural_practice_id (
+        id, name, slug,
+        pho_contracts:pho_contract_id ( id, name, slug )
+      )
+    `)
+    .eq('id', providerId)
+    .maybeSingle()
+  if (loadErr) return res.status(500).json({ error: loadErr.message })
+  if (!before) return res.status(404).json({ error: 'Provider not found' })
+
+  // Hard gate: this endpoint is for practice staff ONLY. If rural_practice_id
+  // is null, the target is a Tere clinician / supervisor / billing admin and
+  // must be edited through the dedicated providers endpoint with its own
+  // role-aware authz. Closes a backdoor-escalation vector.
+  if (!before.rural_practice_id) {
+    return res.status(403).json({
+      error: 'Target provider is not practice staff. Use the clinician admin path instead.',
+    })
+  }
+
+  // Email uniqueness (case-insensitive) if it's changing. Separate the
+  // "same email, different casing" no-op from a collision with another row.
+  if ('email' in patch && patch.email !== (before.email || '').toLowerCase()) {
+    const { data: clash, error: clashErr } = await supabase
+      .from('providers')
+      .select('id')
+      .ilike('email', patch.email)
+      .neq('id', providerId)
+      .maybeSingle()
+    if (clashErr) return res.status(500).json({ error: clashErr.message })
+    if (clash) {
+      return res.status(409).json({ error: 'A provider with that email already exists.' })
+    }
+  }
+
+  const { error: upErr } = await supabase
+    .from('providers')
+    .update(patch)
+    .eq('id', providerId)
+  if (upErr) { console.error('[admin-practices] update_practice_staff failed:', upErr); return res.status(500).json({ error: upErr.message }) }
+
+  // Audit: diff only changed fields, before/after captured so the audit row
+  // supports identity-edit reconstruction (compliance ask).
+  const diff = {}
+  for (const key of Object.keys(patch)) {
+    if (before[key] !== patch[key]) {
+      diff[key] = { from: before[key] ?? null, to: patch[key] ?? null }
+    }
+  }
+  const changedFields = Object.keys(diff)
+
+  try {
+    await supabase.from('audit_logs').insert({
+      event_type: 'practice_staff_updated',
+      provider_id: auth.provider.id,
+      resource_type: 'provider',
+      resource_id: providerId,
+      metadata: {
+        provider_id: providerId,
+        changed_fields: changedFields,
+        practice_id: before.rural_practice_id,
+        before: Object.fromEntries(changedFields.map(k => [k, before[k] ?? null])),
+        after:  Object.fromEntries(changedFields.map(k => [k, patch[k]  ?? null])),
+      },
+    })
+  } catch { /* best-effort */ }
+
+  // Response projection: re-assemble the updated row in the same shape the
+  // list endpoint emits so the client can drop it in without another fetch.
+  const merged = { ...before, ...patch }
+  const practice = merged.rural_practices || {}
+  const pho = practice.pho_contracts || {}
+  const provider = {
+    id: merged.id,
+    first_name: merged.first_name,
+    last_name:  merged.last_name,
+    email:      merged.email,
+    is_active:  !!merged.is_active,
+    must_change_password: !!merged.must_change_password,
+    role: merged.is_practice_manager ? 'practice_admin' : 'practice_provider',
+    practice_id:   practice.id || merged.rural_practice_id,
+    practice_name: practice.name || null,
+    practice_slug: practice.slug || null,
+    pho_id:   pho.id   || null,
+    pho_name: pho.name || null,
+    pho_slug: pho.slug || null,
+    created_at:   merged.created_at,
+    last_seen_at: null,
+  }
+
+  return res.status(200).json({ ok: true, provider })
 }
