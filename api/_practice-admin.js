@@ -444,7 +444,7 @@ async function handleProviderActivity(req, res, supabase, practiceId, actor) {
   // echoed back to the client.
   const { data: targetRow, error: tErr } = await supabase
     .from('providers')
-    .select('id, first_name, last_name, is_practice_manager, is_provider, last_seen_at, rural_practice_id, is_active')
+    .select('id, first_name, last_name, is_practice_manager, is_provider, rural_practice_id, is_active')
     .eq('id', targetId)
     .maybeSingle()
 
@@ -468,6 +468,21 @@ async function handleProviderActivity(req, res, supabase, practiceId, actor) {
   let role = 'staff'
   if (targetRow.is_practice_manager) role = 'practice_admin'
   else if (targetRow.is_provider)    role = 'practice_provider'
+
+  // last_seen_at lives on provider_sessions (one row per login), not on
+  // providers. Pull the most recent session for this GP so the drill-down
+  // header can show "last active X min ago".
+  let lastSeenAt = null
+  {
+    const { data: sess } = await supabase
+      .from('provider_sessions')
+      .select('last_seen_at, started_at')
+      .eq('provider_id', targetId)
+      .order('last_seen_at', { ascending: false, nullsFirst: false })
+      .limit(1)
+      .maybeSingle()
+    lastSeenAt = sess?.last_seen_at || sess?.started_at || null
+  }
 
   const windowStart = new Date(Date.now() - 30 * 24 * 60 * 60_000).toISOString()
 
@@ -572,7 +587,7 @@ async function handleProviderActivity(req, res, supabase, practiceId, actor) {
       first_name:   targetRow.first_name,
       last_name:    targetRow.last_name,
       role,
-      last_seen_at: targetRow.last_seen_at,
+      last_seen_at: lastSeenAt,
     },
     stats_30d: {
       total_consults:           total,
@@ -600,7 +615,7 @@ async function handleProviders(req, res, supabase, practiceId) {
   // their first-login password reset — boolean flag, not credential.
   const { data: rows, error } = await supabase
     .from('providers')
-    .select('id, first_name, last_name, is_practice_manager, is_provider, last_seen_at, must_change_password')
+    .select('id, first_name, last_name, is_practice_manager, is_provider, must_change_password')
     .eq('rural_practice_id', practiceId)
     .eq('is_active', true)
     .order('last_name', { ascending: true })
@@ -608,5 +623,28 @@ async function handleProviders(req, res, supabase, practiceId) {
 
   if (error) return res.status(500).json({ error: error.message })
 
-  return res.status(200).json({ providers: rows || [] })
+  // last_seen_at lives on provider_sessions, not providers. Batch-pull the
+  // latest session per provider so the UI can render "last active X min ago"
+  // in one round-trip. Mirrors the pattern in _admin-practices.js.
+  const providerIds = (rows || []).map(r => r.id)
+  const lastSeenByProvider = new Map()
+  if (providerIds.length > 0) {
+    const { data: sessionRows } = await supabase
+      .from('provider_sessions')
+      .select('provider_id, last_seen_at, started_at')
+      .in('provider_id', providerIds)
+      .order('last_seen_at', { ascending: false, nullsFirst: false })
+      .limit(providerIds.length * 5)
+    for (const sr of sessionRows || []) {
+      if (lastSeenByProvider.has(sr.provider_id)) continue
+      lastSeenByProvider.set(sr.provider_id, sr.last_seen_at || sr.started_at || null)
+    }
+  }
+
+  const providers = (rows || []).map(r => ({
+    ...r,
+    last_seen_at: lastSeenByProvider.get(r.id) || null,
+  }))
+
+  return res.status(200).json({ providers })
 }
