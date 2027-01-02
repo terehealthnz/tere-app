@@ -179,6 +179,12 @@ async function handleCreate(req, res, supabase, practice) {
     // in the WaitingRoom via the triage link but doesn't pay.
     status:             'waiting',
     patient_language:   'en',
+    // Seed so _cron-platform-invoices.js has a number if this consult flips
+    // to billing_mode='practice_overflow' (Tere pool pickup after the
+    // practice queue timed out). NZ standard rate; convert-to-ACC at
+    // close-out re-stamps to 2500 if applicable.
+    fee_tier:           'standard',
+    payment_amount:     6500,
   }
 
   const { data: inserted, error: insErr } = await supabase
