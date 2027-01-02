@@ -83,6 +83,68 @@ function fmtLastSeen(iso) {
   return fmtDate(iso)
 }
 
+// "Updated 2s ago" style short relative-time formatter for the triage-queue
+// header. Ticks on its own — the parent re-renders via a state nudge.
+function fmtShortAgo(iso) {
+  if (!iso) return '—'
+  const then = new Date(iso).getTime()
+  if (!Number.isFinite(then)) return '—'
+  const s = Math.max(0, Math.round((Date.now() - then) / 1000))
+  if (s < 5)   return 'just now'
+  if (s < 60)  return `${s}s ago`
+  const m = Math.floor(s / 60)
+  if (m < 60)  return `${m}m ago`
+  const h = Math.floor(m / 60)
+  return `${h}h ago`
+}
+
+// Relative scheduled-time formatter for the upcoming-appointments table.
+// "in 2h", "tomorrow 10:30 AM NZT", "Fri 3 Jan 10:30 AM NZT", etc.
+// Returns "—" if the input is unparseable; returns "now" if within ±1min.
+function fmtScheduledRelative(iso) {
+  if (!iso) return '—'
+  const t = Date.parse(iso)
+  if (!Number.isFinite(t)) return '—'
+  const nowMs = Date.now()
+  const diffMs = t - nowMs
+  const absMin = Math.abs(diffMs) / 60_000
+
+  // Shared time string (NZT) for later branches.
+  let timeStr = '—'
+  try {
+    timeStr = new Date(iso).toLocaleTimeString('en-NZ', {
+      hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Pacific/Auckland',
+    }) + ' NZT'
+  } catch {}
+
+  if (absMin < 1) return 'now'
+  if (diffMs < 0) {
+    // In the past — shouldn't really happen for upcoming appointments,
+    // but be tolerant (could be a just-passed slot that the cron hasn't
+    // cleaned up). Label it plainly.
+    if (absMin < 60)   return `${Math.round(absMin)}m ago`
+    if (absMin < 24*60) return `${Math.round(absMin / 60)}h ago`
+    return timeStr
+  }
+  if (absMin < 60) return `in ${Math.round(absMin)}m`
+  if (absMin < 24 * 60) return `in ${Math.round(absMin / 60)}h`
+
+  // Day-of-week + date if same week; "tomorrow" label for the next
+  // calendar day specifically. Calendar-day compare done in NZT.
+  try {
+    const nzNow = new Date(new Date().toLocaleString('en-US', { timeZone: 'Pacific/Auckland' }))
+    const nzThen = new Date(new Date(iso).toLocaleString('en-US', { timeZone: 'Pacific/Auckland' }))
+    const dayDiff = Math.floor((new Date(nzThen.getFullYear(), nzThen.getMonth(), nzThen.getDate()) - new Date(nzNow.getFullYear(), nzNow.getMonth(), nzNow.getDate())) / (24 * 60 * 60_000))
+    if (dayDiff === 1) return `tomorrow ${timeStr}`
+    const dateStr = new Date(iso).toLocaleDateString('en-NZ', {
+      weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Pacific/Auckland',
+    })
+    return `${dateStr} ${timeStr}`
+  } catch {
+    return timeStr
+  }
+}
+
 function statusPillStyle(status) {
   const map = {
     completed:   { bg: '#D1FAE5', color: GREEN },
@@ -240,11 +302,13 @@ function MiniBar({ total, completed, overflowed, abandoned }) {
 }
 
 const SECTIONS = [
-  { id: 'overview', label: 'Overview' },
-  { id: 'activity', label: 'Activity' },
-  { id: 'consults', label: 'Recent consults' },
-  { id: 'team',     label: 'Team' },
-  { id: 'billing',  label: 'Billing' },
+  { id: 'overview',     label: 'Overview' },
+  { id: 'activity',     label: 'Activity' },
+  { id: 'triage',       label: 'Triage queue' },
+  { id: 'appointments', label: 'Appointments' },
+  { id: 'consults',     label: 'Recent consults' },
+  { id: 'team',         label: 'Team' },
+  { id: 'billing',      label: 'Billing' },
 ]
 
 export default function PracticeAdmin() {
@@ -255,11 +319,17 @@ export default function PracticeAdmin() {
   const [summary, setSummary]     = useState(null)
   const [consults, setConsults]   = useState([])
   const [team, setTeam]           = useState([])
+  const [triage, setTriage]       = useState([])
+  const [triageLoadedAt, setTriageLoadedAt] = useState(null)
+  const [appointments, setAppointments] = useState([])
   const [inviteRole, setInviteRole] = useState(null) // null | 'practice_admin' | 'practice_provider'
   const [toast, setToast] = useState(null)
   const [reloadTick, setReloadTick] = useState(0)
   const [active, setActive] = useState('overview')
   const [loadedAt, setLoadedAt] = useState(null)
+  // Ticker that forces "Updated Ns ago" to re-render every second without
+  // re-fetching. Flipped by a 1s interval while the tab is visible.
+  const [, setNowTick] = useState(0)
 
   const handleSignOut = () => { providerLogout(); navigate('/clinician') }
 
@@ -273,33 +343,39 @@ export default function PracticeAdmin() {
     async function boot() {
       setLoading(true); setError(null); setGateError(null)
       try {
-        // All three actions fan out in parallel. Any 403 on any action
+        // All five actions fan out in parallel. Any 403 on any action
         // flips the gate error because the gate is the same across all
-        // three endpoints (same is_practice_manager + rural_practice_id
-        // check). We don't need a separate /me probe — the first real
-        // call tells us if the session fits the role.
-        const [sRes, cRes, pRes] = await Promise.all([
+        // endpoints (same is_practice_manager + rural_practice_id check).
+        // We don't need a separate /me probe — the first real call tells
+        // us if the session fits the role.
+        const [sRes, cRes, pRes, tRes, aRes] = await Promise.all([
           apiFetch('/api/practice-admin?action=summary'),
           apiFetch('/api/practice-admin?action=consults&limit=50'),
           apiFetch('/api/practice-admin?action=providers'),
+          apiFetch('/api/practice-admin?action=triage_queue'),
+          apiFetch('/api/practice-admin?action=scheduled_appointments'),
         ])
 
-        if (sRes.status === 403 || cRes.status === 403 || pRes.status === 403) {
+        const all = [sRes, cRes, pRes, tRes, aRes]
+        if (all.some(r => r.status === 403)) {
           if (!cancelled) setGateError('Access denied — this view is for practice managers only.')
           return
         }
-        if (!sRes.ok || !cRes.ok || !pRes.ok) {
-          const bad = [sRes, cRes, pRes].find(r => !r.ok)
+        if (all.some(r => !r.ok)) {
+          const bad = all.find(r => !r.ok)
           let msg = 'Could not load practice data.'
           try { const body = await bad.json(); if (body?.error) msg = body.error } catch {}
           if (!cancelled) setError(msg)
           return
         }
-        const [sJson, cJson, pJson] = await Promise.all([sRes.json(), cRes.json(), pRes.json()])
+        const [sJson, cJson, pJson, tJson, aJson] = await Promise.all(all.map(r => r.json()))
         if (cancelled) return
         setSummary(sJson)
-        setConsults(Array.isArray(cJson?.consults)   ? cJson.consults   : [])
-        setTeam(Array.isArray(pJson?.providers)      ? pJson.providers  : [])
+        setConsults(Array.isArray(cJson?.consults)      ? cJson.consults      : [])
+        setTeam(Array.isArray(pJson?.providers)         ? pJson.providers     : [])
+        setTriage(Array.isArray(tJson?.queue)           ? tJson.queue         : [])
+        setTriageLoadedAt(new Date())
+        setAppointments(Array.isArray(aJson?.appointments) ? aJson.appointments : [])
         setLoadedAt(new Date())
       } catch (e) {
         if (!cancelled) setError('Connection error. Please try again.')
@@ -310,6 +386,62 @@ export default function PracticeAdmin() {
     boot()
     return () => { cancelled = true }
   }, [reloadTick])
+
+  // Triage-queue auto-refresh. Operationally this is the "who is waiting
+  // now" surface — staleness is the main failure mode, so we re-fetch
+  // every 15s while the tab is visible. Paused when the tab is hidden to
+  // avoid burning server budget + audit rows when nobody is looking.
+  useEffect(() => {
+    if (gateError) return
+    if (!summary) return  // wait for initial boot to finish
+    let stopped = false
+
+    async function refreshTriage() {
+      try {
+        const res = await apiFetch('/api/practice-admin?action=triage_queue')
+        if (stopped) return
+        if (!res.ok) return  // silent on transient failure; next tick retries
+        const body = await res.json()
+        if (stopped) return
+        setTriage(Array.isArray(body?.queue) ? body.queue : [])
+        setTriageLoadedAt(new Date())
+      } catch { /* silent; next tick */ }
+    }
+
+    let intervalId = null
+    function start() {
+      if (intervalId != null) return
+      intervalId = setInterval(refreshTriage, 15_000)
+    }
+    function stop() {
+      if (intervalId != null) { clearInterval(intervalId); intervalId = null }
+    }
+    function onVisibility() {
+      if (document.visibilityState === 'visible') {
+        refreshTriage()  // immediate catch-up on tab re-focus
+        start()
+      } else {
+        stop()
+      }
+    }
+
+    if (document.visibilityState === 'visible') start()
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => { stopped = true; stop(); document.removeEventListener('visibilitychange', onVisibility) }
+  }, [gateError, summary])
+
+  // 1-second ticker so "Updated Ns ago" and wait-time colour thresholds
+  // re-render without forcing a fetch. Paused when the tab is hidden.
+  useEffect(() => {
+    if (gateError) return
+    let id = null
+    function start() { if (id == null) id = setInterval(() => setNowTick(t => (t + 1) % 1_000_000), 1000) }
+    function stop()  { if (id != null) { clearInterval(id); id = null } }
+    function onVis() { document.visibilityState === 'visible' ? start() : stop() }
+    if (document.visibilityState === 'visible') start()
+    document.addEventListener('visibilitychange', onVis)
+    return () => { stop(); document.removeEventListener('visibilitychange', onVis) }
+  }, [gateError])
 
   // Click-to-jump helper for SectionRail.
   function jumpTo(id) {
@@ -444,6 +576,7 @@ export default function PracticeAdmin() {
 
               <div style={{ width: 1, height: 36, background: BORDER }} />
 
+              <StoryboardField label="Waiting now"  value={triage.length} tone={triage.length === 0 ? undefined : (triage.some(r => Number(r.wait_minutes) > 30) ? 'bad' : triage.some(r => Number(r.wait_minutes) > 15) ? 'warn' : undefined)} />
               <StoryboardField label="Total 30d"    value={l30.total ?? '—'} />
               <StoryboardField label="Completed"    value={l30.completed ?? '—'} tone="good" />
               <StoryboardField label="Overflow"     value={l30.overflowed != null ? `${l30.overflowed}${overflowPct != null ? ` (${overflowPct.toFixed(0)}%)` : ''}` : '—'} tone={Number(l30.overflowed) >= 5 ? 'warn' : undefined} />
@@ -469,7 +602,13 @@ export default function PracticeAdmin() {
 
             <div style={{ display: 'flex', gap: '.75rem', alignItems: 'flex-start' }}>
               <SectionRail
-                sections={SECTIONS.map(s => s.id === 'consults' ? { ...s, count: consults.length } : s.id === 'team' ? { ...s, count: team.length } : s)}
+                sections={SECTIONS.map(s => {
+                  if (s.id === 'consults')     return { ...s, count: consults.length }
+                  if (s.id === 'team')         return { ...s, count: team.length }
+                  if (s.id === 'triage')       return { ...s, count: triage.length }
+                  if (s.id === 'appointments') return { ...s, count: appointments.length }
+                  return s
+                })}
                 active={active}
                 onJump={jumpTo}
               />
@@ -517,6 +656,114 @@ export default function PracticeAdmin() {
                     Anomalies compare rolling-30d totals against target thresholds. Thresholds:
                     overflow ≥ 5, abandoned ≥ 3, avg response &gt; 30 minutes.
                   </div>
+                </Section>
+
+                {/* TRIAGE QUEUE */}
+                <Section
+                  id="triage"
+                  title={`Triage queue${triage.length ? ` · ${triage.length}` : ''}`}
+                  accent={AMBER}
+                  right={
+                    <div style={{ fontSize: '.625rem', color: GREY, fontFamily: MONO }}>
+                      Updated {fmtShortAgo(triageLoadedAt)}
+                      <span style={{ color: '#CBD5E1', margin: '0 .4rem' }}>·</span>
+                      <span style={{ color: '#9CA3AF', fontFamily: FF, textTransform: 'uppercase', letterSpacing: '.04em', fontWeight: 700 }}>auto · 15s</span>
+                    </div>
+                  }
+                >
+                  {triage.length === 0 ? (
+                    <div style={{ padding: '.75rem 0', fontSize: '.8125rem', color: GREY, fontStyle: 'italic' }}>
+                      No patients currently waiting.
+                    </div>
+                  ) : (
+                    <DenseTable
+                      columns={[
+                        { key: 'wait',     label: 'Wait',     width: '6rem' },
+                        { key: 'patient',  label: 'Patient',  width: '5rem', mono: true },
+                        { key: 'age',      label: 'Age',      width: '3rem' },
+                        { key: 'type',     label: 'Type',     width: '7rem' },
+                        { key: 'assigned', label: 'Assigned' },
+                        { key: 'status',   label: 'Status',   width: '8rem' },
+                      ]}
+                      rows={triage.map(r => {
+                        const waitMins = Number(r.wait_minutes)
+                        // Operational colour-coding: amber after 15m,
+                        // red after 30m. Staff can scan the column and
+                        // jump on the oldest waiters first.
+                        const waitColor = !Number.isFinite(waitMins)
+                          ? GREY
+                          : waitMins > 30 ? RED
+                          : waitMins > 15 ? AMBER
+                          : NAVY
+                        const waitLabel = Number.isFinite(waitMins)
+                          ? (waitMins >= 60
+                              ? `${Math.floor(waitMins / 60)}h ${String(waitMins % 60).padStart(2, '0')}m`
+                              : `${waitMins}m`)
+                          : '—'
+                        const sp = statusPillStyle(r.status)
+                        return {
+                          key: r.id,
+                          cells: {
+                            wait:     <span style={{ fontFamily: MONO, color: waitColor, fontWeight: 800 }}>{waitLabel}</span>,
+                            patient:  <span style={{ fontFamily: MONO, letterSpacing: '.06em', color: NAVY, fontWeight: 700 }}>{r.patient_initials || '—'}</span>,
+                            age:      r.patient_age != null ? r.patient_age : '—',
+                            type:     <span style={{ color: GREY }}>{(r.consult_type || 'acute').replace(/_/g, ' ')}</span>,
+                            assigned: r.assigned_provider_name
+                              ? <span style={{ color: NAVY, fontWeight: 600 }}>{r.assigned_provider_name}</span>
+                              : <span style={{ color: '#9CA3AF', fontStyle: 'italic' }}>unassigned</span>,
+                            status:   (
+                              <span style={{ background: sp.bg, color: sp.color, padding: '1px 7px', borderRadius: 2, fontSize: '.625rem', fontWeight: 800, letterSpacing: '.05em', textTransform: 'uppercase', fontFamily: FF }}>
+                                {(r.status || '—').replace(/_/g, ' ')}
+                              </span>
+                            ),
+                          },
+                        }
+                      })}
+                    />
+                  )}
+                </Section>
+
+                {/* SCHEDULED APPOINTMENTS */}
+                <Section
+                  id="appointments"
+                  title={`Scheduled appointments${appointments.length ? ` · ${appointments.length}` : ''}`}
+                  accent={TEAL}
+                >
+                  {appointments.length === 0 ? (
+                    <div style={{ padding: '.75rem 0', fontSize: '.8125rem', color: GREY, fontStyle: 'italic' }}>
+                      No appointments scheduled in the next 14 days.
+                    </div>
+                  ) : (
+                    <DenseTable
+                      columns={[
+                        { key: 'time',     label: 'Time',     width: '14rem' },
+                        { key: 'patient',  label: 'Patient',  width: '5rem', mono: true },
+                        { key: 'age',      label: 'Age',      width: '3rem' },
+                        { key: 'provider', label: 'Provider' },
+                        { key: 'status',   label: 'Status',   width: '8rem' },
+                      ]}
+                      rows={appointments.map(a => {
+                        const sp = statusPillStyle(a.booking_status || a.status)
+                        const pillLabel = (a.booking_status || a.status || 'scheduled').replace(/_/g, ' ')
+                        return {
+                          key: a.id,
+                          cells: {
+                            time:     <span style={{ fontFamily: MONO, color: NAVY, fontWeight: 600 }}>{fmtScheduledRelative(a.scheduled_at)}</span>,
+                            patient:  <span style={{ fontFamily: MONO, letterSpacing: '.06em', color: NAVY, fontWeight: 700 }}>{a.patient_initials || '—'}</span>,
+                            age:      a.patient_age != null ? a.patient_age : '—',
+                            provider: a.assigned_provider_name
+                              ? <span style={{ color: NAVY, fontWeight: 600 }}>{a.assigned_provider_name}</span>
+                              : <span style={{ color: '#9CA3AF', fontStyle: 'italic' }}>unassigned</span>,
+                            status:   (
+                              <span style={{ background: sp.bg, color: sp.color, padding: '1px 7px', borderRadius: 2, fontSize: '.625rem', fontWeight: 800, letterSpacing: '.05em', textTransform: 'uppercase', fontFamily: FF }}>
+                                {pillLabel}
+                              </span>
+                            ),
+                          },
+                        }
+                      })}
+                    />
+                  )}
                 </Section>
 
                 {/* RECENT CONSULTS */}

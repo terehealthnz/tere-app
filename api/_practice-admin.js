@@ -16,12 +16,13 @@
 //
 // PHI gate (critical — this is the reason the endpoint exists as a
 // separate surface rather than reusing the admin fleet endpoint):
-//   - `consults` action NEVER returns patient_first_name, patient_last_name,
-//     patient_dob, patient_nhi, patient_phone, patient_email, or
-//     chief_complaint. Only patient_initials (derived) + patient_age
-//     (derived from DOB) so the manager can tell 47 consults apart in a
-//     list without seeing who they are. This matches the MOU transparency
-//     requirement (they see utilisation; they do not see clinical record).
+//   - `consults`, `triage_queue`, and `scheduled_appointments` actions
+//     NEVER return patient_first_name, patient_last_name, patient_dob,
+//     patient_nhi, patient_phone, patient_email, or chief_complaint.
+//     Only patient_initials (derived) + patient_age (derived from DOB)
+//     so the manager can tell 47 consults apart in a list without seeing
+//     who they are. This matches the MOU transparency requirement (they
+//     see utilisation; they do not see clinical record).
 //   - `providers` action only returns non-PHI identity fields (first_name,
 //     last_name, role flags, last_seen_at). No email, no admin flags,
 //     no personal phone, no credential numbers.
@@ -94,8 +95,12 @@ export default async function handler(req, res) {
   }
 
   const action = (req.query?.action || '').toString()
-  if (action !== 'summary' && action !== 'consults' && action !== 'providers') {
-    return res.status(400).json({ error: 'action must be summary, consults, or providers' })
+  const VALID_ACTIONS = new Set([
+    'summary', 'consults', 'providers',
+    'triage_queue', 'scheduled_appointments',
+  ])
+  if (!VALID_ACTIONS.has(action)) {
+    return res.status(400).json({ error: 'action must be summary, consults, providers, triage_queue, or scheduled_appointments' })
   }
 
   const supabase = admin()
@@ -106,9 +111,19 @@ export default async function handler(req, res) {
   // already authenticated + gated above — we don't want to hide practice
   // utilisation behind an audit-logger outage. The missing row would
   // surface on the nightly audit-gap cron.
+  //
+  // Per-action event_type so MOU / HIPC queries can see what a manager
+  // looked at, not just that they were active on the surface.
+  const AUDIT_EVENT_TYPE_BY_ACTION = {
+    summary:                'practice_admin_view',
+    consults:               'practice_admin_view',
+    providers:              'practice_admin_view',
+    triage_queue:           'practice_admin_triage_queue_view',
+    scheduled_appointments: 'practice_admin_appointments_view',
+  }
   try {
     await supabase.from('audit_logs').insert({
-      event_type: 'practice_admin_view',
+      event_type: AUDIT_EVENT_TYPE_BY_ACTION[action] || 'practice_admin_view',
       provider_id: p.id,
       resource_type: 'rural_practice',
       resource_id: practiceId,
@@ -116,9 +131,31 @@ export default async function handler(req, res) {
     })
   } catch { /* swallow — see note above */ }
 
-  if (action === 'summary')   return handleSummary(req, res, supabase, practiceId)
-  if (action === 'consults')  return handleConsults(req, res, supabase, practiceId)
-  if (action === 'providers') return handleProviders(req, res, supabase, practiceId)
+  if (action === 'summary')                return handleSummary(req, res, supabase, practiceId)
+  if (action === 'consults')               return handleConsults(req, res, supabase, practiceId)
+  if (action === 'providers')              return handleProviders(req, res, supabase, practiceId)
+  if (action === 'triage_queue')           return handleTriageQueue(req, res, supabase, practiceId)
+  if (action === 'scheduled_appointments') return handleScheduledAppointments(req, res, supabase, practiceId)
+}
+
+// Build a Map<provider_id, "Dr Firstname Lastname"> for the set of provider
+// ids referenced across the rows passed in. Used by the triage_queue and
+// scheduled_appointments projections. Projection is first + last name only —
+// no email / phone / credential leak.
+async function fetchAssignedProviderNames(supabase, providerIds) {
+  const unique = [...new Set((providerIds || []).filter(Boolean))]
+  if (unique.length === 0) return new Map()
+  const { data, error } = await supabase
+    .from('providers')
+    .select('id, first_name, last_name')
+    .in('id', unique)
+  if (error || !data) return new Map()
+  const m = new Map()
+  for (const p of data) {
+    const name = `${p.first_name || ''} ${p.last_name || ''}`.trim()
+    m.set(p.id, name ? `Dr ${name}` : null)
+  }
+  return m
 }
 
 async function handleSummary(req, res, supabase, practiceId) {
@@ -142,7 +179,7 @@ async function handleSummary(req, res, supabase, practiceId) {
   // would see.
   const { data: rows, error: cErr } = await supabase
     .from('consultations')
-    .select('status, created_at, completed_at, overflow_taken_at, provider_joined_at')
+    .select('status, created_at, completed_at, overflow_taken_at, started_at')
     .eq('rural_practice_id', practiceId)
     .eq('is_practice', false)
     .gte('created_at', windowStart)
@@ -158,11 +195,12 @@ async function handleSummary(req, res, supabase, practiceId) {
     if (r.overflow_taken_at) overflowed += 1
     if (r.status === 'abandoned') abandoned += 1
 
-    // Response time = created_at → provider_joined_at when available,
-    // else fall back to completed_at so older rows without the join
-    // timestamp still contribute. Skip rows where neither exists.
+    // Response time = created_at → started_at (stamped by /api/initiate-call
+    // when the provider picks up) when available, else fall back to
+    // completed_at so older rows without the start timestamp still contribute.
+    // Skip rows where neither exists.
     const start = r.created_at ? new Date(r.created_at).getTime() : null
-    const respAtRaw = r.provider_joined_at || r.completed_at
+    const respAtRaw = r.started_at || r.completed_at
     const respAt = respAtRaw ? new Date(respAtRaw).getTime() : null
     if (start && respAt && respAt >= start) {
       const mins = (respAt - start) / 60_000
@@ -251,6 +289,120 @@ async function handleConsults(req, res, supabase, practiceId) {
   }))
 
   return res.status(200).json({ consults: out })
+}
+
+// Triage queue — acute consults at this practice RIGHT NOW. Used by the
+// practice-manager dashboard to surface "who is waiting / in progress" with
+// the same PHI redaction as handleConsults (initials + age only).
+//
+// Scope:
+//   rural_practice_id = practiceId               (hard-scoped to this practice)
+//   is_practice       = false                    (exclude sandbox/training)
+//   status IN ('waiting', 'in_progress')         (what staff care about now)
+//   consult_type != 'scheduled_gp'               (appointments live in their own queue)
+//   overflow_taken_at IS NULL                    (excluded once the row has left
+//                                                 the practice queue for the Tere pool)
+// Order: created_at ASC (oldest waiting first).
+async function handleTriageQueue(req, res, supabase, practiceId) {
+  // Narrow projection. PHI-carrying fields load only to derive initials + age.
+  // chief_complaint / patient_nhi / patient_phone / patient_email are NOT loaded.
+  const { data: rows, error } = await supabase
+    .from('consultations')
+    .select('id, created_at, status, provider_id, consult_type, patient_first_name, patient_last_name, patient_dob')
+    .eq('rural_practice_id', practiceId)
+    .eq('is_practice', false)
+    .in('status', ['waiting', 'in_progress'])
+    .neq('consult_type', 'scheduled_gp')
+    .is('overflow_taken_at', null)
+    .order('created_at', { ascending: true })
+
+  if (error) return res.status(500).json({ error: error.message })
+
+  const nowMs = Date.now()
+  const providerNames = await fetchAssignedProviderNames(supabase, (rows || []).map(r => r.provider_id))
+
+  // PHI hand-off point. Like handleConsults, this is the ONLY place PHI-shape
+  // columns are translated to client-shape. A name/DOB/NHI/phone/email/free-text
+  // pass-through here is a BREACH.
+  const queue = (rows || []).map(r => {
+    const start = r.created_at ? new Date(r.created_at).getTime() : null
+    const waitMinutes = (start && Number.isFinite(start))
+      ? Math.max(0, Math.ceil((nowMs - start) / 60_000))
+      : null
+    return {
+      id:                      r.id,
+      created_at:              r.created_at,
+      status:                  r.status,
+      consult_type:            r.consult_type || 'acute',
+      patient_initials:        initialsFor(r.patient_first_name, r.patient_last_name),
+      patient_age:             ageFromDob(r.patient_dob),
+      assigned_provider_name:  r.provider_id ? (providerNames.get(r.provider_id) || null) : null,
+      wait_minutes:            waitMinutes,
+    }
+  })
+
+  return res.status(200).json({ queue })
+}
+
+// Scheduled appointments — upcoming scheduled GP telehealth appointments at
+// this practice over the next 14 days. Mirrors the discriminator used by
+// /api/consultations?filter=appointments: consult_type='scheduled_gp'. The
+// scheduled-time anchor lives on appointments_gp.slot_start (joined via
+// consultations.appointment_id); see supabase/2026-10-24_gp_scheduled_booking.sql.
+//
+// Scope:
+//   rural_practice_id = practiceId
+//   is_practice       = false
+//   consult_type      = 'scheduled_gp'
+//   slot_start within [now, now + 14 days)
+//   status            ∉ cancelled / abandoned / completed
+// Order: slot_start ASC.
+async function handleScheduledAppointments(req, res, supabase, practiceId) {
+  const nowIso    = new Date().toISOString()
+  const horizonIso = new Date(Date.now() + 14 * 24 * 60 * 60_000).toISOString()
+
+  // PHI-CARRYING FIELDS loaded only to derive initials + age (see handleConsults
+  // for the wider comment on the hand-off contract).
+  const { data: rows, error } = await supabase
+    .from('consultations')
+    .select('id, status, provider_id, consult_type, patient_first_name, patient_last_name, patient_dob, appointments_gp:appointment_id(slot_start, slot_end, booking_status)')
+    .eq('rural_practice_id', practiceId)
+    .eq('is_practice', false)
+    .eq('consult_type', 'scheduled_gp')
+    .not('status', 'in', '(cancelled,abandoned,completed)')
+    .order('created_at', { ascending: true })
+
+  if (error) return res.status(500).json({ error: error.message })
+
+  // Filter to rows whose slot_start lies within the next 14 days. Done in
+  // memory because Supabase PostgREST doesn't support filtering on embedded
+  // joined-table columns in a single round-trip.
+  const candidates = (rows || []).filter(r => {
+    const slot = r.appointments_gp?.slot_start
+    if (!slot) return false
+    const t = Date.parse(slot)
+    return Number.isFinite(t) && t >= Date.parse(nowIso) && t < Date.parse(horizonIso)
+  })
+
+  const providerNames = await fetchAssignedProviderNames(supabase, candidates.map(r => r.provider_id))
+
+  // PHI hand-off. initials + age only; booking_status is a non-PHI enum,
+  // slot_start is the clinic-visible time anchor.
+  const appointments = candidates.map(r => ({
+    id:                      r.id,
+    scheduled_at:            r.appointments_gp?.slot_start || null,
+    consult_type:            'appointment',
+    status:                  r.status || 'scheduled',
+    booking_status:          r.appointments_gp?.booking_status || null,
+    patient_initials:        initialsFor(r.patient_first_name, r.patient_last_name),
+    patient_age:             ageFromDob(r.patient_dob),
+    assigned_provider_name:  r.provider_id ? (providerNames.get(r.provider_id) || null) : null,
+  }))
+
+  // Sort by scheduled_at ascending now that we know the actual slot times.
+  appointments.sort((a, b) => Date.parse(a.scheduled_at) - Date.parse(b.scheduled_at))
+
+  return res.status(200).json({ appointments })
 }
 
 async function handleProviders(req, res, supabase, practiceId) {
