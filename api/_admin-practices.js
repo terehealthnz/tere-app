@@ -47,6 +47,8 @@ import { createClient } from '@supabase/supabase-js'
 import bcrypt from 'bcryptjs'
 import { guardProvider } from './_auth.js'
 import { sendEmail, hasEmailProvider } from './_email-client.js'
+import { sendSms } from './_sms.js'
+import { mintAndAttachToken } from './_patient-token.js'
 
 function admin() {
   return createClient(
@@ -300,8 +302,11 @@ async function handlePost(req, res, auth) {
   if (action === 'invite_practice_staff')         return handleInvitePracticeStaff(req, res, auth, body)
   if (action === 'unassign_provider')             return handleUnassignProvider(req, res, auth, body)
   if (action === 'resend_practice_staff_invite')  return handleResendPracticeStaffInvite(req, res, auth, body)
+  if (action === 'create_scheduled_appointment')  return handleCreateScheduledAppointment(req, res, auth, body)
+  if (action === 'cancel_scheduled_appointment')  return handleCancelScheduledAppointment(req, res, auth, body)
+  if (action === 'submit_support_ticket')         return handleSubmitSupportTicket(req, res, auth, body)
 
-  return res.status(400).json({ error: 'Unknown action. Use update, create, rotate_access_code, assign_provider, unassign_provider, delete_practice, invite_practice_staff, resend_practice_staff_invite, or update_practice_staff.' })
+  return res.status(400).json({ error: 'Unknown action.' })
 }
 
 // Hard delete a rural_practices row. Blocks with a 409 if any dependent rows
@@ -1461,4 +1466,411 @@ async function handleUpdatePracticeStaff(req, res, auth, body) {
   }
 
   return res.status(200).json({ ok: true, provider })
+}
+
+// ─── create_scheduled_appointment ──────────────────────────────────────────
+//
+// Manual receptionist-style booking for a practice-scoped telehealth GP slot.
+// Used on /practice-admin when Jennifer wants to schedule a patient in for
+// Dr X at Tue 2pm via Tere video. Skipping a slot-picker entirely — the
+// practice manager types the slot directly because their real schedule lives
+// in Medtech. We just record the Tere-side appointment + create the shadow
+// consultation row so it surfaces in the scheduled-appointments dashboard.
+//
+// Body:
+//   practice_id     uuid (required)
+//   provider_id     uuid (required, must be attached to practice_id)
+//   slot_start      ISO string (required, must be in the future)
+//   duration_minutes integer 5..120 (default 15)
+//   patient_first_name string (required)
+//   patient_last_name  string (required)
+//   patient_dob     YYYY-MM-DD (required)
+//   patient_phone   NZ mobile (required for SMS join link)
+//   patient_email   string (optional)
+//   reason          string (required, 2..500 chars)
+//
+// Authz: tiered via resolveAuthzTier() — Tere admin / matching PHO coord /
+// matching practice manager. Extra check: provider_id must have rural_practice_id
+// matching practice_id (so Jennifer can't book into another practice's GP).
+// Tere-pool providers (no rural_practice_id) are rejected — overflow should
+// not be manually pre-assigned.
+//
+// Double-booking guard: appointments_gp has a partial unique index on
+// (provider_id, slot_start) WHERE booking_status NOT IN ('cancelled','no_show').
+// 23505 maps to 409.
+//
+// Billing: stamps the same SaaS defaults as the acute intake path so the
+// monthly invoice math already handles it. payment_amount=6500 ($65 NZ
+// standard); convert-to-ACC at close-out re-stamps if needed.
+async function handleCreateScheduledAppointment(req, res, auth, body) {
+  const practiceId = String(body.practice_id || '').trim()
+  const providerId = String(body.provider_id || '').trim()
+  const slotStart  = String(body.slot_start || '').trim()
+  const durationMinutes = Number.isFinite(Number(body.duration_minutes))
+    ? Math.max(5, Math.min(120, Math.round(Number(body.duration_minutes))))
+    : 15
+  const firstName  = String(body.patient_first_name || '').trim()
+  const lastName   = String(body.patient_last_name || '').trim()
+  const dob        = String(body.patient_dob || '').slice(0, 10)
+  const phoneRaw   = String(body.patient_phone || '').trim()
+  const emailRaw   = String(body.patient_email || '').trim().toLowerCase()
+  const reason     = String(body.reason || '').trim()
+
+  if (!practiceId) return res.status(400).json({ error: 'practice_id required' })
+  if (!providerId) return res.status(400).json({ error: 'provider_id required' })
+  if (!firstName || !lastName) return res.status(400).json({ error: 'patient_first_name and patient_last_name required' })
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dob)) return res.status(400).json({ error: 'patient_dob must be YYYY-MM-DD' })
+  if (!reason || reason.length < 2) return res.status(400).json({ error: 'reason required' })
+  if (reason.length > 500) return res.status(400).json({ error: 'reason too long (max 500 chars)' })
+
+  const phoneCompact = phoneRaw.replace(/[\s\-()]/g, '')
+  if (!/^(?:\+?64|0)(?:21|22|27)\d{6,8}$/.test(phoneCompact)) {
+    return res.status(400).json({ error: 'patient_phone must be a NZ mobile (027 / 022 / 021)' })
+  }
+  if (emailRaw && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailRaw)) {
+    return res.status(400).json({ error: 'patient_email invalid' })
+  }
+
+  const startMs = Date.parse(slotStart)
+  if (!Number.isFinite(startMs)) return res.status(400).json({ error: 'slot_start must be a valid ISO timestamp' })
+  if (startMs < Date.now() + 60_000) return res.status(400).json({ error: 'slot_start must be at least a minute in the future' })
+  if (startMs > Date.now() + 365 * 24 * 3600_000) return res.status(400).json({ error: 'slot_start must be within the next 12 months' })
+  const slotStartIso = new Date(startMs).toISOString()
+  const slotEndIso   = new Date(startMs + durationMinutes * 60_000).toISOString()
+
+  const supabase = admin()
+
+  const { data: practice, error: pErr } = await supabase
+    .from('rural_practices')
+    .select('id, name, pho_contract_id')
+    .eq('id', practiceId)
+    .maybeSingle()
+  if (pErr) return res.status(500).json({ error: pErr.message })
+  if (!practice) return res.status(404).json({ error: 'Practice not found' })
+
+  const actor = auth.provider
+  const authzTier = resolveAuthzTier(actor, practice)
+  if (!authzTier) {
+    return res.status(403).json({ error: 'Not authorised to schedule appointments for this practice' })
+  }
+
+  // The target provider must be scoped to this practice. A Tere-pool provider
+  // (rural_practice_id NULL) cannot be manually pre-assigned to a practice's
+  // scheduled slot — overflow routes those through the cron, not manual intake.
+  const { data: targetProvider, error: tpErr } = await supabase
+    .from('providers')
+    .select('id, first_name, last_name, rural_practice_id, is_active')
+    .eq('id', providerId)
+    .maybeSingle()
+  if (tpErr) return res.status(500).json({ error: tpErr.message })
+  if (!targetProvider) return res.status(404).json({ error: 'Provider not found' })
+  if (!targetProvider.is_active) {
+    return res.status(409).json({ error: 'Provider is not active' })
+  }
+  if (targetProvider.rural_practice_id !== practiceId) {
+    return res.status(403).json({ error: 'Provider is not attached to this practice' })
+  }
+
+  // Insert the slot directly as 'confirmed' (no patient-booking hold phase;
+  // a receptionist is asserting the slot on the patient's behalf). The partial
+  // unique index catches same-slot double-books at the DB level.
+  const { data: appt, error: apptErr } = await supabase
+    .from('appointments_gp')
+    .insert({
+      provider_id: providerId,
+      slot_start: slotStartIso,
+      slot_end:   slotEndIso,
+      booking_status: 'confirmed',
+      patient_email: emailRaw || null,
+      created_via: 'practice_admin_manual',
+    })
+    .select('id, slot_start, slot_end')
+    .maybeSingle()
+  if (apptErr) {
+    if (apptErr.code === '23505') {
+      return res.status(409).json({ error: 'This provider already has an appointment at that time' })
+    }
+    console.error('[create_scheduled_appointment] appt insert failed:', apptErr)
+    return res.status(500).json({ error: 'Could not create appointment' })
+  }
+
+  // Create the shadow consultation. Mirrors the shape of _phone-intake-consult.js
+  // so billing + queue filters stay consistent: SaaS billing_mode, $65 seeded
+  // payment_amount so overflow math is correct if the consult later flips,
+  // intake_source tags provenance.
+  const { data: consult, error: consultErr } = await supabase
+    .from('consultations')
+    .insert({
+      patient_first_name: firstName,
+      patient_last_name:  lastName,
+      patient_dob:        dob,
+      patient_phone:      phoneCompact,
+      patient_email:      emailRaw || null,
+      chief_complaint:    reason,
+      rural_practice_id:  practiceId,
+      provider_id:        providerId,
+      appointment_id:     appt.id,
+      consult_type:       'scheduled_gp',
+      funding_source:     'practice_platform_saas',
+      billing_mode:       'practice_platform_saas',
+      booking_type:       'scheduled',
+      status:             'scheduled',
+      patient_language:   'en',
+      intake_source:      'practice_admin_manual',
+      fee_tier:           'standard',
+      payment_amount:     6500,
+      is_practice:        false,
+    })
+    .select('id, status')
+    .maybeSingle()
+  if (consultErr || !consult) {
+    // Roll back the appointment row so the slot is releasable.
+    await supabase.from('appointments_gp').update({ booking_status: 'cancelled', cancelled_at: new Date().toISOString(), cancelled_reason: 'consult_create_failed' }).eq('id', appt.id)
+    console.error('[create_scheduled_appointment] consult insert failed:', consultErr)
+    return res.status(500).json({ error: 'Could not create consultation' })
+  }
+
+  // Back-link the appointment row so reports can traverse either direction.
+  await supabase.from('appointments_gp').update({ consultation_id: consult.id }).eq('id', appt.id)
+
+  // Mint the resume token + compose the patient join link.
+  let joinUrl = `https://terehealth.co.nz/triage?consultation=${consult.id}`
+  try {
+    const token = await mintAndAttachToken(supabase, consult.id)
+    if (token) joinUrl = `https://terehealth.co.nz/t/${token}`
+  } catch (e) {
+    console.error('[create_scheduled_appointment] token mint failed (non-fatal):', e?.message || e)
+  }
+
+  // Patient SMS. Structural wording only — no response-time promise per the
+  // no-response-time-promises memory. Names the practice + slot in NZ local
+  // time so the patient can cross-check their calendar.
+  const slotLabel = new Date(slotStartIso).toLocaleString('en-NZ', {
+    timeZone: 'Pacific/Auckland', weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true,
+  })
+  const drName = `Dr ${[targetProvider.first_name, targetProvider.last_name].filter(Boolean).join(' ').trim() || 'your GP'}`
+  const smsBody = `Kia ora ${firstName}, ${practice.name} has booked you a Tere Health video visit with ${drName} on ${slotLabel}. Tap to join when it's time: ${joinUrl} In an emergency call 111.`
+  let smsResult = null
+  try {
+    smsResult = await sendSms({ to: phoneCompact, body: smsBody })
+  } catch (e) {
+    console.error('[create_scheduled_appointment] sms send threw:', e?.message || e)
+  }
+
+  try {
+    await supabase.from('audit_logs').insert({
+      event_type: 'scheduled_appointment_created',
+      provider_id: actor.id,
+      resource_type: 'consultation',
+      resource_id: consult.id,
+      metadata: {
+        practice_id: practiceId,
+        practice_name: practice.name,
+        appointment_id: appt.id,
+        target_provider_id: providerId,
+        slot_start: slotStartIso,
+        duration_minutes: durationMinutes,
+        authz_tier: authzTier,
+      },
+    })
+  } catch { /* best-effort */ }
+
+  return res.status(201).json({
+    ok: true,
+    appointment: { id: appt.id, slot_start: appt.slot_start, slot_end: appt.slot_end },
+    consultation: { id: consult.id, status: consult.status },
+    sms: smsResult ? { ok: !!smsResult.ok, skipped: !!smsResult.skipped } : { ok: false, skipped: true },
+  })
+}
+
+// ─── cancel_scheduled_appointment ──────────────────────────────────────────
+//
+// Cancels a scheduled appointment + its shadow consultation. Body:
+//   practice_id     uuid (required, for authz scoping)
+//   consultation_id uuid (required)
+//   reason          string (optional, 0..200 chars, stored for audit)
+//
+// Authz: same tiered rule. Also re-verifies consult.rural_practice_id ===
+// practice_id so a practice manager can't cancel another practice's consult
+// even with a guessed UUID.
+async function handleCancelScheduledAppointment(req, res, auth, body) {
+  const practiceId = String(body.practice_id || '').trim()
+  const consultId  = String(body.consultation_id || '').trim()
+  const reason     = String(body.reason || '').trim().slice(0, 200)
+  if (!practiceId || !consultId) {
+    return res.status(400).json({ error: 'practice_id and consultation_id required' })
+  }
+
+  const supabase = admin()
+
+  const { data: practice, error: pErr } = await supabase
+    .from('rural_practices')
+    .select('id, name, pho_contract_id')
+    .eq('id', practiceId)
+    .maybeSingle()
+  if (pErr) return res.status(500).json({ error: pErr.message })
+  if (!practice) return res.status(404).json({ error: 'Practice not found' })
+
+  const actor = auth.provider
+  const authzTier = resolveAuthzTier(actor, practice)
+  if (!authzTier) {
+    return res.status(403).json({ error: 'Not authorised to cancel appointments for this practice' })
+  }
+
+  const { data: consult, error: cErr } = await supabase
+    .from('consultations')
+    .select('id, rural_practice_id, appointment_id, consult_type, status')
+    .eq('id', consultId)
+    .maybeSingle()
+  if (cErr) return res.status(500).json({ error: cErr.message })
+  if (!consult) return res.status(404).json({ error: 'Consultation not found' })
+  if (consult.rural_practice_id !== practiceId) {
+    return res.status(403).json({ error: 'Consultation is not attached to this practice' })
+  }
+  if (consult.consult_type !== 'scheduled_gp') {
+    return res.status(409).json({ error: 'Only scheduled appointments can be cancelled here' })
+  }
+  if (['completed', 'complete', 'cancelled', 'abandoned'].includes(consult.status)) {
+    return res.status(409).json({ error: `Consultation already ${consult.status}` })
+  }
+
+  const nowIso = new Date().toISOString()
+  const cancelledReason = reason || `cancelled by ${authzTier}`
+
+  const { error: apptUpdErr } = await supabase
+    .from('appointments_gp')
+    .update({
+      booking_status: 'cancelled',
+      cancelled_at: nowIso,
+      cancelled_reason: cancelledReason,
+    })
+    .eq('id', consult.appointment_id)
+  if (apptUpdErr) console.error('[cancel_scheduled_appointment] appt update failed:', apptUpdErr)
+
+  const { error: consultUpdErr } = await supabase
+    .from('consultations')
+    .update({ status: 'cancelled' })
+    .eq('id', consultId)
+  if (consultUpdErr) {
+    console.error('[cancel_scheduled_appointment] consult update failed:', consultUpdErr)
+    return res.status(500).json({ error: 'Could not cancel consultation' })
+  }
+
+  try {
+    await supabase.from('audit_logs').insert({
+      event_type: 'scheduled_appointment_cancelled',
+      provider_id: actor.id,
+      resource_type: 'consultation',
+      resource_id: consultId,
+      metadata: {
+        practice_id: practiceId,
+        appointment_id: consult.appointment_id,
+        reason: cancelledReason,
+        authz_tier: authzTier,
+      },
+    })
+  } catch { /* best-effort */ }
+
+  return res.status(200).json({ ok: true })
+}
+
+// ─── submit_support_ticket ─────────────────────────────────────────────────
+//
+// Support form from /practice-admin. Sends an email to the Tere support inbox
+// AND inserts a row in provider_notifications so the Tere admin Messages tab
+// sees it without relying on inbox monitoring. Subject gets the practice name
+// prefixed so tickets sort naturally.
+//
+// Body:
+//   practice_id     uuid (required, for scoping + audit)
+//   subject         string (required, 5..120 chars)
+//   message         string (required, 20..5000 chars)
+async function handleSubmitSupportTicket(req, res, auth, body) {
+  const practiceId = String(body.practice_id || '').trim()
+  const subject    = String(body.subject || '').trim()
+  const message    = String(body.message || '').trim()
+
+  if (!practiceId) return res.status(400).json({ error: 'practice_id required' })
+  if (subject.length < 5 || subject.length > 120) {
+    return res.status(400).json({ error: 'subject must be 5–120 characters' })
+  }
+  if (message.length < 20 || message.length > 5000) {
+    return res.status(400).json({ error: 'message must be 20–5000 characters' })
+  }
+
+  const supabase = admin()
+
+  const { data: practice, error: pErr } = await supabase
+    .from('rural_practices')
+    .select('id, name, pho_contract_id')
+    .eq('id', practiceId)
+    .maybeSingle()
+  if (pErr) return res.status(500).json({ error: pErr.message })
+  if (!practice) return res.status(404).json({ error: 'Practice not found' })
+
+  const actor = auth.provider
+  const authzTier = resolveAuthzTier(actor, practice)
+  if (!authzTier) {
+    return res.status(403).json({ error: 'Not authorised to submit support for this practice' })
+  }
+
+  const actorName = [actor.first_name, actor.last_name].filter(Boolean).join(' ').trim() || actor.email || 'Practice user'
+  const subjectPrefixed = `[${practice.name}] ${subject}`
+  const emailBody = [
+    `From: ${actorName} <${actor.email || 'no-email'}>`,
+    `Practice: ${practice.name}`,
+    `Authz tier: ${authzTier}`,
+    `Submitted: ${new Date().toISOString()}`,
+    '',
+    '---',
+    message,
+  ].join('\n')
+
+  let emailOk = false
+  try {
+    if (hasEmailProvider()) {
+      await sendEmail({
+        to: 'hello@terehealth.co.nz',
+        replyTo: actor.email || undefined,
+        subject: subjectPrefixed,
+        text: emailBody,
+      })
+      emailOk = true
+    }
+  } catch (e) {
+    console.error('[submit_support_ticket] email failed:', e?.message || e)
+  }
+
+  // Broadcast notification so it shows up in the Tere admin Messages tab
+  // regardless of whether the email got through. to_provider_id NULL = visible
+  // to every admin (same pattern as the overflow cascade alert).
+  try {
+    await supabase.from('provider_notifications').insert({
+      from_name: `${practice.name} — ${actorName}`,
+      subject: subjectPrefixed,
+      body: message,
+      is_pinned: false,
+    })
+  } catch (e) {
+    console.error('[submit_support_ticket] notification insert failed (non-fatal):', e?.message || e)
+  }
+
+  try {
+    await supabase.from('audit_logs').insert({
+      event_type: 'practice_support_ticket_submitted',
+      provider_id: actor.id,
+      resource_type: 'rural_practice',
+      resource_id: practiceId,
+      metadata: {
+        practice_id: practiceId,
+        practice_name: practice.name,
+        subject_length: subject.length,
+        message_length: message.length,
+        authz_tier: authzTier,
+        email_sent: emailOk,
+      },
+    })
+  } catch { /* best-effort */ }
+
+  return res.status(200).json({ ok: true, email_sent: emailOk })
 }
