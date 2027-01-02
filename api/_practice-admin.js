@@ -239,6 +239,7 @@ async function handleSummary(req, res, supabase, practiceId) {
 
   return res.status(200).json({
     practice: {
+      id: practiceId,
       name: practice.name,
       slug: practice.slug,
       overflow_timeout_minutes: practice.overflow_timeout_minutes,
