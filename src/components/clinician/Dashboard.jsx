@@ -306,19 +306,20 @@ function DashboardTasksPanel({ navigate, onBadgeChange }) {
 
 function DashTabSwitcher({ dashTab, setDashTab, teamBadge, tasksBadge, isSupervisor, isRMO }) {
   // Practice-scoped users (SouthLink GPs working their own practice's overflow
-  // via our IT) are customers, not Tere Health workforce — hide tere-chat
-  // (Tere-internal team channel) and earnings (Tere payroll, they get paid by
-  // their practice). Detected by rural_practice_id set on the provider row.
+  // via our IT) are customers, not Tere Health workforce. Earnings is Tere
+  // payroll so it stays hidden (they get paid by their practice). Chat is
+  // now per-practice scoped server-side so they get their own channel,
+  // relabelled with the practice name; Tere users still see '💬 Tere Chat'.
   const isPracticeScoped = !!sessionStorage.getItem('providerRuralPracticeId')
+  const practiceName = sessionStorage.getItem('providerRuralPracticeName') || 'Practice'
+  const chatLabelBase = isPracticeScoped ? `💬 ${practiceName} Chat` : '💬 Tere Chat'
 
   const allTabs = useMemo(() => {
     const t = [
       ['queue',     'Queue'],
       ['tasks',     tasksBadge > 0 ? `📋 Tasks (${tasksBadge})` : '📋 Tasks'],
     ]
-    if (!isPracticeScoped) {
-      t.push(['tere-chat', teamBadge > 0 ? `💬 Tere Chat (${teamBadge})` : '💬 Tere Chat'])
-    }
+    t.push(['tere-chat', teamBadge > 0 ? `${chatLabelBase} (${teamBadge})` : chatLabelBase])
     t.push(['inbox', '📥 Inbox'])
     if (!isPracticeScoped) {
       t.push(['earnings', '💰 Earnings'])
@@ -328,7 +329,7 @@ function DashTabSwitcher({ dashTab, setDashTab, teamBadge, tasksBadge, isSupervi
     if (isSupervisor) t.push(['supervision',    'Supervision'])
     if (isRMO)        t.push(['my-supervision', 'My supervision'])
     return t
-  }, [teamBadge, tasksBadge, isSupervisor, isRMO, isPracticeScoped])
+  }, [teamBadge, tasksBadge, isSupervisor, isRMO, isPracticeScoped, chatLabelBase])
 
   const [pinned, setPinned] = useState(() => {
     try {

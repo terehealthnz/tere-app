@@ -52,6 +52,17 @@ export function useTereChatUnread(pollMs = 30000) {
 export default function TereChatTab({ onRead }) {
   const navigate = useNavigate()
   const meId = sessionStorage.getItem('providerId')
+  // Channel scope is derived from the signed-in provider's rural_practice_id.
+  // Server enforces read/post scope; these UI labels just mirror the signal
+  // so the user sees their own practice name instead of "Tere".
+  const practiceId   = sessionStorage.getItem('providerRuralPracticeId') || ''
+  const practiceName = sessionStorage.getItem('providerRuralPracticeName') || 'Practice'
+  const isPracticeScoped = !!practiceId
+  const channelLabel   = isPracticeScoped ? `# ${practiceName}` : '# General'
+  const sidebarTitle   = isPracticeScoped ? `💬 ${practiceName} Chat` : '💬 Tere Chat'
+  const channelSubcopy = isPracticeScoped
+    ? `Only staff at ${practiceName} see this channel. Use @firstname to notify a colleague.`
+    : 'Team channel · everyone can see this. Use @firstname to notify a colleague.'
 
   const [selected, setSelected] = useState(CHANNEL)
   const [messages, setMessages] = useState([])
@@ -254,7 +265,7 @@ export default function TereChatTab({ onRead }) {
     })
 
   const isDm = selected.kind === 'dm'
-  const headerTitle = isDm ? selected.counterpart.name : '# General'
+  const headerTitle = isDm ? selected.counterpart.name : channelLabel
   const composerPlaceholder = isDm
     ? `Message ${selected.counterpart.name.split(' ')[0] || 'them'}… (Shift+Enter for newline)`
     : 'Message the team… (Shift+Enter for newline, @ to mention)'
@@ -285,7 +296,7 @@ export default function TereChatTab({ onRead }) {
         } : {}),
       }}>
         <div style={{ padding: '1rem 1rem .5rem', fontWeight: 700, color: NAVY, fontSize: '.95rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <span>💬 Tere Chat</span>
+          <span>{sidebarTitle}</span>
           {isMobile && (
             <button onClick={() => setSidebarOpen(false)}
               aria-label="Close chat sidebar"
@@ -295,7 +306,7 @@ export default function TereChatTab({ onRead }) {
 
         <div style={sectionLabelStyle}>Channels</div>
         <button onClick={() => { setSelected(CHANNEL); if (isMobile) setSidebarOpen(false) }} style={sidebarRowStyle(!isDm)}>
-          <span style={{ flex: 1, textAlign: 'left' }}># General</span>
+          <span style={{ flex: 1, textAlign: 'left' }}>{channelLabel}</span>
           {channelUnread > 0 && <UnreadBadge n={channelUnread} />}
         </button>
 
@@ -355,7 +366,7 @@ export default function TereChatTab({ onRead }) {
           <div style={{ fontSize: '.75rem', color: '#9CA3AF', marginTop: 2 }}>
             {isDm
               ? 'Direct message · only the two of you can see this.'
-              : 'Team channel · everyone can see this. Use @firstname to notify a colleague.'}
+              : channelSubcopy}
           </div>
         </div>
 

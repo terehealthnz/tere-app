@@ -1,17 +1,34 @@
 // /api/team-messages — provider/admin internal chat.
 //
 // v1: single shared '# General' channel.
-// v2 (this file): adds 1:1 direct messages between two providers on top of
-//                 the same table via an optional dm_thread_id column.
+// v2: adds 1:1 direct messages between two providers on top of
+//     the same table via an optional dm_thread_id column.
+// v3 (this file): per-practice channel scoping.
 //
-// Channel routes (unchanged from v1):
-//   GET                                     → channel messages + channel unread
-//   POST                                    → post to channel
-//   POST ?action=mark-read                  → mark channel read for caller
+// ─── Channel scope model ─────────────────────────────────────────────────
+// team_messages.rural_practice_id controls which channel a message belongs
+// to. The caller's scope is derived server-side from the authed provider's
+// own rural_practice_id — NEVER from client input:
+//
+//   actor.rural_practice_id = NULL  → Tere-internal channel (Justin + Rachel
+//                                      + Tere clinicians + Tere admins).
+//   actor.rural_practice_id = UUID  → That practice's private channel
+//                                      (its practice admins + its GPs).
+//
+// Security invariant: a practice-scoped user can only read and post in
+// their practice channel; a Tere user can only read and post in the
+// Tere-internal channel. Client-supplied rural_practice_id is ignored on
+// every write path. Mentions are resolved against the same-scope provider
+// pool so cross-scope tab-completion can't leak names.
+//
+// Channel routes:
+//   GET                                     → scoped channel messages + unread
+//   POST                                    → post to caller's scoped channel
+//   POST ?action=mark-read                  → mark caller's scoped channel read
 //   PATCH ?id=<uuid>                        → edit own message
 //   DELETE ?id=<uuid>                       → soft-delete own message (admin can delete any)
 //
-// DM routes (new in v2):
+// DM routes (unchanged from v2; 1:1 threads are party-based, not channel-based):
 //   GET  ?action=list-dms                   → threads I'm in, counterpart + last msg preview + unread
 //   POST ?action=start-dm  {recipient_id}   → get-or-create thread with recipient, returns { thread_id }
 //   GET  ?thread=<uuid>                     → messages in that DM thread
@@ -36,13 +53,21 @@ function admin() {
 // Parse @firstname / @firstname-lastname tokens against the active-providers
 // list; return an array of matched provider IDs. Case-insensitive; longest
 // match wins so "@rachel-thomas" beats "@rachel" for the same author.
-async function resolveMentions(supabase, body) {
+//
+// Mentions are scoped to the same channel as the poster — a practice user's
+// mention pool is only their practice's team; a Tere user's pool is only the
+// Tere workforce (rural_practice_id IS NULL). Prevents cross-scope name leaks
+// via tab-completion and prevents @-pinging a person who can't see the msg.
+async function resolveMentions(supabase, body, scopeId) {
   const tokens = [...String(body || '').matchAll(/@([a-z][a-z0-9._-]*)/gi)].map(m => m[1].toLowerCase())
   if (!tokens.length) return []
-  const { data: provs, error } = await supabase
+  let q = supabase
     .from('providers')
     .select('id, first_name, last_name')
     .eq('is_active', true)
+  if (scopeId) q = q.eq('rural_practice_id', scopeId)
+  else         q = q.is('rural_practice_id', null)
+  const { data: provs, error } = await q
   if (error || !provs) return []
   const hits = new Set()
   for (const t of tokens) {
@@ -66,6 +91,29 @@ function roleSnapshot(p) {
   if (p.is_supervisor) return 'supervisor'
   if (p.is_provider) return 'provider'
   return null
+}
+
+// Upsert per-scope read stamp. The unique index on team_reads uses
+// COALESCE(rural_practice_id, '00000000-...') so NULL and UUID scopes each
+// get their own row. We do SELECT-then-INSERT/UPDATE rather than
+// supabase.upsert() because PostgREST can't drive an on-conflict target
+// that's an expression (COALESCE) rather than a plain column.
+async function upsertScopedRead(supabase, providerId, scopeId) {
+  const now = new Date().toISOString()
+  let q = supabase
+    .from('team_reads')
+    .select('provider_id')
+    .eq('provider_id', providerId)
+  q = scopeId ? q.eq('rural_practice_id', scopeId) : q.is('rural_practice_id', null)
+  const { data: existing } = await q.maybeSingle()
+  if (existing) {
+    let u = supabase.from('team_reads').update({ last_read_at: now }).eq('provider_id', providerId)
+    u = scopeId ? u.eq('rural_practice_id', scopeId) : u.is('rural_practice_id', null)
+    return await u
+  }
+  return await supabase
+    .from('team_reads')
+    .insert({ provider_id: providerId, rural_practice_id: scopeId || null, last_read_at: now })
 }
 
 // Canonicalise a participant pair to (low, high) so any 2 IDs map to the
@@ -127,6 +175,11 @@ export default async function handler(req, res) {
   const supabase = admin()
   const action    = req.query?.action
   const threadId  = req.query?.thread
+  // Caller's channel scope is server-derived from their own provider row.
+  // NEVER trust any client-supplied rural_practice_id — it's ignored
+  // everywhere below. `myScope` is either a UUID (a practice channel) or
+  // null (the Tere-internal channel).
+  const myScope = me.rural_practice_id || null
 
   // ── DM: list my threads with counterpart + last message + unread ────────
   if (req.method === 'GET' && action === 'list-dms') {
@@ -243,16 +296,22 @@ export default async function handler(req, res) {
 
   // ── Channel: GET messages + unread ──────────────────────────────────────
   if (req.method === 'GET') {
-    const { data: msgs, error } = await supabase
+    // Scope query: practice user sees only their practice's channel, Tere
+    // user sees only the Tere-internal channel (rural_practice_id IS NULL).
+    let q = supabase
       .from('team_messages')
       .select('id, author_id, author_name, author_role, body, mentions, patient_ref, patient_name, created_at, edited_at, deleted_at')
       .is('dm_thread_id', null)
       .order('created_at', { ascending: false })
       .limit(200)
+    q = myScope ? q.eq('rural_practice_id', myScope) : q.is('rural_practice_id', null)
+    const { data: msgs, error } = await q
     if (error) { console.error('[team-messages] error failed:', error); return res.status(500).json({ error: 'Server error' }) }
 
-    const { data: readRow } = await supabase
-      .from('team_reads').select('last_read_at').eq('provider_id', me.id).maybeSingle()
+    // Per-scope read state (team_reads composite key: provider + scope).
+    let rq = supabase.from('team_reads').select('last_read_at').eq('provider_id', me.id)
+    rq = myScope ? rq.eq('rural_practice_id', myScope) : rq.is('rural_practice_id', null)
+    const { data: readRow } = await rq.maybeSingle()
     const lastRead = readRow?.last_read_at || '1970-01-01T00:00:00Z'
     const channelUnread = (msgs || []).filter(m => m.author_id !== me.id && new Date(m.created_at) > new Date(lastRead)).length
 
@@ -301,9 +360,9 @@ export default async function handler(req, res) {
       if (error) { console.error('[team-messages] error failed:', error); return res.status(500).json({ error: 'Server error' }) }
       return res.status(200).json({ ok: true })
     }
-    const { error } = await supabase
-      .from('team_reads')
-      .upsert({ provider_id: me.id, last_read_at: new Date().toISOString() })
+    // Channel mark-read is scoped — upsert keyed by (provider_id, scope).
+    // The unique index COALESCEs NULL→zero UUID so NULL scope upserts cleanly.
+    const { error } = await upsertScopedRead(supabase, me.id, myScope)
     if (error) { console.error('[team-messages] error failed:', error); return res.status(500).json({ error: 'Server error' }) }
     return res.status(200).json({ ok: true })
   }
@@ -322,9 +381,15 @@ export default async function handler(req, res) {
       if (!t) return res.status(404).json({ error: 'Thread not found' })
     }
 
-    const mentions = await resolveMentions(supabase, text)
+    // Mentions resolved against the same-scope provider pool. For DM posts
+    // the scope is the author's own scope (both parties are likely same-scope
+    // anyway — DM authz validated above). For channel posts scope = myScope.
+    const mentions = await resolveMentions(supabase, text, myScope)
     const authorName = `${me.first_name || ''} ${me.last_name || ''}`.trim() || me.email || 'Unknown'
 
+    // SECURITY: rural_practice_id is server-derived from the authed provider.
+    // Any client-supplied value is dropped — a practice user CANNOT post
+    // into the Tere-internal channel and vice versa.
     const { data: inserted, error } = await supabase.from('team_messages').insert({
       author_id: me.id,
       author_name: authorName,
@@ -334,6 +399,7 @@ export default async function handler(req, res) {
       patient_ref: patient_ref || null,
       patient_name: patient_name || null,
       dm_thread_id: dm_thread_id || null,
+      rural_practice_id: dm_thread_id ? null : myScope,
     }).select().maybeSingle()
     if (error) { console.error('[team-messages] error failed:', error); return res.status(500).json({ error: 'Server error' }) }
 
@@ -344,7 +410,7 @@ export default async function handler(req, res) {
       })
       await supabase.from('team_dm_threads').update({ updated_at: new Date().toISOString() }).eq('id', dm_thread_id)
     } else {
-      await supabase.from('team_reads').upsert({ provider_id: me.id, last_read_at: new Date().toISOString() })
+      await upsertScopedRead(supabase, me.id, myScope)
     }
 
     return res.status(200).json({ message: inserted })
@@ -359,12 +425,19 @@ export default async function handler(req, res) {
     if (!text) return res.status(400).json({ error: 'body required' })
 
     const { data: existing, error: gErr } = await supabase
-      .from('team_messages').select('author_id, dm_thread_id').eq('id', id).maybeSingle()
+      .from('team_messages').select('author_id, dm_thread_id, rural_practice_id').eq('id', id).maybeSingle()
     if (gErr) { console.error('[team-messages] gErr failed:', gErr); return res.status(500).json({ error: 'Server error' }) }
     if (!existing) return res.status(404).json({ error: 'Not found' })
     if (existing.author_id !== me.id) return res.status(403).json({ error: 'Only the author can edit' })
+    // Extra belt-and-braces: the author's scope must still match the message's
+    // scope. Prevents a practice user whose scope was changed from editing
+    // a Tere-internal message they previously authored.
+    if ((existing.rural_practice_id || null) !== myScope) {
+      return res.status(403).json({ error: 'Cross-scope edit blocked' })
+    }
 
-    const mentions = await resolveMentions(supabase, text)
+    // Re-resolve mentions in the message's own scope (same as post).
+    const mentions = await resolveMentions(supabase, text, existing.rural_practice_id || null)
     const { data: updated, error } = await supabase
       .from('team_messages')
       .update({ body: text, mentions, edited_at: new Date().toISOString() })
