@@ -98,9 +98,10 @@ export default async function handler(req, res) {
   const VALID_ACTIONS = new Set([
     'summary', 'consults', 'providers',
     'triage_queue', 'scheduled_appointments',
+    'provider_activity',
   ])
   if (!VALID_ACTIONS.has(action)) {
-    return res.status(400).json({ error: 'action must be summary, consults, providers, triage_queue, or scheduled_appointments' })
+    return res.status(400).json({ error: 'action must be summary, consults, providers, triage_queue, scheduled_appointments, or provider_activity' })
   }
 
   const supabase = admin()
@@ -120,6 +121,14 @@ export default async function handler(req, res) {
     providers:              'practice_admin_view',
     triage_queue:           'practice_admin_triage_queue_view',
     scheduled_appointments: 'practice_admin_appointments_view',
+    provider_activity:      'practice_admin_provider_activity_view',
+  }
+  // provider_activity carries an extra target_provider_id; we stamp that
+  // into metadata so any MOU / HIPC query can tell who looked at whom.
+  const extraAuditMetadata = {}
+  if (action === 'provider_activity') {
+    const targetId = (req.query?.provider_id || '').toString()
+    if (targetId) extraAuditMetadata.target_provider_id = targetId
   }
   try {
     await supabase.from('audit_logs').insert({
@@ -127,7 +136,7 @@ export default async function handler(req, res) {
       provider_id: p.id,
       resource_type: 'rural_practice',
       resource_id: practiceId,
-      metadata: { action, practice_id: practiceId },
+      metadata: { action, practice_id: practiceId, ...extraAuditMetadata },
     })
   } catch { /* swallow — see note above */ }
 
@@ -136,6 +145,7 @@ export default async function handler(req, res) {
   if (action === 'providers')              return handleProviders(req, res, supabase, practiceId)
   if (action === 'triage_queue')           return handleTriageQueue(req, res, supabase, practiceId)
   if (action === 'scheduled_appointments') return handleScheduledAppointments(req, res, supabase, practiceId)
+  if (action === 'provider_activity')      return handleProviderActivity(req, res, supabase, practiceId, p)
 }
 
 // Build a Map<provider_id, "Dr Firstname Lastname"> for the set of provider
@@ -403,6 +413,177 @@ async function handleScheduledAppointments(req, res, supabase, practiceId) {
   appointments.sort((a, b) => Date.parse(a.scheduled_at) - Date.parse(b.scheduled_at))
 
   return res.status(200).json({ appointments })
+}
+
+// Per-provider activity drill-down — workload visibility for a practice
+// manager on ONE specific GP at THEIR practice over the last 30 days.
+//
+// Authz surface:
+//   - Outer handler already enforced is_practice_manager + rural_practice_id.
+//   - This action additionally enforces that the target provider's
+//     rural_practice_id matches the actor's rural_practice_id. A practice
+//     manager at Clinic A cannot query a GP at Clinic B even if they know
+//     the target's UUID. 403 on mismatch or on targets with no practice link.
+//
+// PHI contract: same as handleConsults — patient_first_name, patient_last_name,
+// patient_dob are loaded only to derive initials + age; chief_complaint,
+// patient_nhi, patient_phone, patient_email and note bodies are NOT loaded.
+async function handleProviderActivity(req, res, supabase, practiceId, actor) {
+  const targetId = (req.query?.provider_id || '').toString().trim()
+  if (!targetId) {
+    return res.status(400).json({ error: 'provider_id is required' })
+  }
+  // Basic UUID-shape sanity so we don't round-trip garbage to Supabase.
+  if (!/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(targetId)) {
+    return res.status(400).json({ error: 'provider_id must be a UUID' })
+  }
+
+  // Fetch target provider. Narrow projection — never return email / admin
+  // flags / credential numbers on this surface. rural_practice_id is
+  // fetched ONLY to gate the cross-practice boundary below; it is NOT
+  // echoed back to the client.
+  const { data: targetRow, error: tErr } = await supabase
+    .from('providers')
+    .select('id, first_name, last_name, is_practice_manager, is_provider, last_seen_at, rural_practice_id, is_active')
+    .eq('id', targetId)
+    .maybeSingle()
+
+  if (tErr)     return res.status(500).json({ error: tErr.message })
+  if (!targetRow) return res.status(404).json({ error: 'Provider not found' })
+
+  // Cross-practice guard — load-bearing. The outer handler proved actor is
+  // a manager at `practiceId`; this check proves the target lives in the
+  // SAME practice. Mismatch or missing link → 403. Deliberately same 403
+  // body as a permissions failure so a practice manager can't probe for
+  // provider UUIDs at other practices.
+  if (!targetRow.rural_practice_id || targetRow.rural_practice_id !== practiceId) {
+    return res.status(403).json({ error: 'Provider is not attached to your practice' })
+  }
+
+  // Derive role label using the same rule the UI uses (practice_admin is
+  // the practice-manager flag; practice_provider is the is_provider flag).
+  // If a row has both flags set we surface practice_admin because the
+  // "view activity" drill-down is primarily a clinical-workload surface
+  // and we want the role to read unambiguously in the modal header.
+  let role = 'staff'
+  if (targetRow.is_practice_manager) role = 'practice_admin'
+  else if (targetRow.is_provider)    role = 'practice_provider'
+
+  const windowStart = new Date(Date.now() - 30 * 24 * 60 * 60_000).toISOString()
+
+  // PHI-CARRYING FIELDS we MUST load but never return: patient_first_name,
+  // patient_last_name (→ initials), patient_dob (→ age). chief_complaint,
+  // patient_nhi, patient_phone, patient_email, note bodies are NOT loaded.
+  //
+  // Scope:
+  //   rural_practice_id = practiceId      (practice-scoped)
+  //   provider_id       = targetId        (the GP who picked up — stamped
+  //                                        by /api/initiate-call)
+  //   is_practice       = false           (exclude sandbox/training)
+  //   created_at >= 30d ago
+  const { data: rows, error } = await supabase
+    .from('consultations')
+    .select('id, created_at, status, started_at, completed_at, consult_type, patient_first_name, patient_last_name, patient_dob')
+    .eq('rural_practice_id', practiceId)
+    .eq('provider_id', targetId)
+    .eq('is_practice', false)
+    .gte('created_at', windowStart)
+    .order('created_at', { ascending: false })
+
+  if (error) return res.status(500).json({ error: error.message })
+
+  // Aggregate in memory. We compute response_seconds (created_at → started_at)
+  // and duration_minutes (started_at → completed_at) per row, skipping rows
+  // missing either anchor so a stuck consult doesn't distort the stats.
+  let total = 0, completed = 0, abandoned = 0
+  let respSumSec = 0, respCount = 0
+  const respSeconds = []           // for median
+  let durSum = 0, durCount = 0
+
+  for (const r of rows || []) {
+    total += 1
+    if (r.status === 'completed') completed += 1
+    if (r.status === 'abandoned') abandoned += 1
+
+    const createdMs = r.created_at ? Date.parse(r.created_at)   : null
+    const startedMs = r.started_at ? Date.parse(r.started_at)   : null
+    const completedMs = r.completed_at ? Date.parse(r.completed_at) : null
+
+    if (Number.isFinite(createdMs) && Number.isFinite(startedMs) && startedMs >= createdMs) {
+      const sec = (startedMs - createdMs) / 1000
+      // Cap at 24h — a stuck-overnight row would otherwise skew the mean.
+      if (sec <= 24 * 3600) {
+        respSumSec += sec
+        respCount  += 1
+        respSeconds.push(sec)
+      }
+    }
+    if (Number.isFinite(startedMs) && Number.isFinite(completedMs) && completedMs >= startedMs) {
+      const min = (completedMs - startedMs) / 60_000
+      if (min <= 24 * 60) {
+        durSum   += min
+        durCount += 1
+      }
+    }
+  }
+
+  // Median response seconds — sort the accumulated samples and pick the
+  // middle (average of two middles for an even count). null if no samples.
+  let medianResponseSeconds = null
+  if (respSeconds.length > 0) {
+    const sorted = respSeconds.slice().sort((a, b) => a - b)
+    const mid = Math.floor(sorted.length / 2)
+    medianResponseSeconds = sorted.length % 2 === 0
+      ? Math.round((sorted[mid - 1] + sorted[mid]) / 2)
+      : Math.round(sorted[mid])
+  }
+
+  const avgResponseSeconds = respCount > 0 ? Math.round(respSumSec / respCount) : null
+  const avgConsultMinutes  = durCount  > 0 ? Math.round(durSum / durCount)       : null
+
+  // Recent consults — PHI hand-off. initials + age only; never raw patient
+  // names / DOBs / NHIs / phones / emails / chief complaints.
+  const recent = (rows || []).slice(0, 50).map(r => {
+    const createdMs = r.created_at   ? Date.parse(r.created_at)   : null
+    const startedMs = r.started_at   ? Date.parse(r.started_at)   : null
+    const completedMs = r.completed_at ? Date.parse(r.completed_at) : null
+    const responseSeconds = (Number.isFinite(createdMs) && Number.isFinite(startedMs) && startedMs >= createdMs)
+      ? Math.round((startedMs - createdMs) / 1000)
+      : null
+    const durationMinutes = (Number.isFinite(startedMs) && Number.isFinite(completedMs) && completedMs >= startedMs)
+      ? Math.round((completedMs - startedMs) / 60_000)
+      : null
+    return {
+      id:               r.id,
+      patient_initials: initialsFor(r.patient_first_name, r.patient_last_name),
+      patient_age:      ageFromDob(r.patient_dob),
+      created_at:       r.created_at,
+      completed_at:     r.completed_at,
+      status:           r.status,
+      consult_type:     r.consult_type,
+      response_seconds: responseSeconds,
+      duration_minutes: durationMinutes,
+    }
+  })
+
+  return res.status(200).json({
+    provider: {
+      id:           targetRow.id,
+      first_name:   targetRow.first_name,
+      last_name:    targetRow.last_name,
+      role,
+      last_seen_at: targetRow.last_seen_at,
+    },
+    stats_30d: {
+      total_consults:           total,
+      completed,
+      abandoned,
+      avg_response_seconds:     avgResponseSeconds,
+      median_response_seconds:  medianResponseSeconds,
+      avg_consult_minutes:      avgConsultMinutes,
+    },
+    recent_consults: recent,
+  })
 }
 
 async function handleProviders(req, res, supabase, practiceId) {

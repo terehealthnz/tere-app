@@ -335,6 +335,9 @@ export default function PracticeAdmin() {
   const [resendTarget, setResendTarget] = useState(null)
   const [resendResult, setResendResult] = useState(null)
   const [rowBusyId, setRowBusyId]       = useState(null)
+  // Per-GP activity drill-down. `activityTarget` is the provider row whose
+  // modal is open (set from the Team table's "View activity" button).
+  const [activityTarget, setActivityTarget] = useState(null)
   const [active, setActive] = useState('overview')
   const [loadedAt, setLoadedAt] = useState(null)
   // Ticker that forces "Updated Ns ago" to re-render every second without
@@ -666,6 +669,14 @@ export default function PracticeAdmin() {
         />
       )}
 
+      {activityTarget && (
+        <ProviderActivityModal
+          target={activityTarget}
+          practiceName={practiceName}
+          onClose={() => setActivityTarget(null)}
+        />
+      )}
+
       <nav style={{
         background: NAVY,
         padding: '.75rem 1.25rem',
@@ -987,7 +998,7 @@ export default function PracticeAdmin() {
                         { key: 'role',       label: 'Role',       width: '14rem' },
                         { key: 'flag',       label: '',           width: '9rem' },
                         { key: 'lastActive', label: 'Last active', width: '8rem' },
-                        { key: 'actions',    label: 'Actions',     width: '13rem' },
+                        { key: 'actions',    label: 'Actions',     width: '19rem' },
                       ]}
                       rows={team.map((p, i) => {
                         const name = `${p.first_name || ''} ${p.last_name || ''}`.trim() || '—'
@@ -1017,6 +1028,21 @@ export default function PracticeAdmin() {
                               ? <span style={{ color: '#9CA3AF', fontSize: '.6875rem', fontStyle: 'italic' }}>You</span>
                               : (
                                 <div style={{ display: 'flex', gap: '.25rem', flexWrap: 'wrap' }}>
+                                  <button
+                                    type="button"
+                                    disabled={busy || !p.id}
+                                    onClick={() => setActivityTarget(p)}
+                                    title={`See ${name}'s last 30 days of consults at ${practiceName}.`}
+                                    style={{
+                                      background: 'white', color: NAVY, border: `1px solid ${BORDER}`,
+                                      borderRadius: 3, padding: '.15rem .45rem',
+                                      fontFamily: FF, fontSize: '.625rem', fontWeight: 700,
+                                      textTransform: 'uppercase', letterSpacing: '.04em',
+                                      cursor: busy ? 'wait' : 'pointer', opacity: busy ? 0.6 : 1,
+                                    }}
+                                  >
+                                    View activity
+                                  </button>
                                   <button
                                     type="button"
                                     disabled={busy || !p.id}
@@ -1432,6 +1458,245 @@ function ResendResultDialog({ provider, initialPin, onClose }) {
           <button type="button" onClick={onClose}
             style={{ background: TEAL, color: 'white', border: 'none', padding: '.5rem 1rem', borderRadius: 8, fontWeight: 600, cursor: 'pointer', fontFamily: FF, fontSize: '.8125rem' }}>
             Done
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ProviderActivityModal
+// -----------------------------------------------------------------------------
+// Per-GP drill-down opened from the Team table's "View activity" button. Shows
+// the target provider's last 30 days of consults at THIS practice: 4 stat
+// cards (total/completed/avg response/avg consult length), a median-response
+// highlight row (amber > 15 min, red > 30 min), and a dense recent-consults
+// table in PHI-redacted shape (initials + age only — the server contract).
+//
+// The server-side `provider_activity` action at /api/practice-admin enforces:
+//   - actor is a practice manager (from outer guard)
+//   - target provider's rural_practice_id === actor's rural_practice_id
+// Mismatch → 403 with "Provider is not attached to your practice". We render
+// that verbatim so the user understands the row they clicked is stale
+// (e.g. GP was just removed in a parallel tab).
+function ProviderActivityModal({ target, practiceName, onClose }) {
+  const [loading, setLoading] = useState(true)
+  const [error, setError]     = useState(null)
+  const [data, setData]       = useState(null)
+
+  useEffect(() => {
+    function onEsc(e) { if (e.key === 'Escape') onClose() }
+    document.addEventListener('keydown', onEsc)
+    return () => document.removeEventListener('keydown', onEsc)
+  }, [onClose])
+
+  useEffect(() => {
+    let cancelled = false
+    async function load() {
+      setLoading(true); setError(null)
+      try {
+        const res = await apiFetch(`/api/practice-admin?action=provider_activity&provider_id=${encodeURIComponent(target.id)}`)
+        if (cancelled) return
+        if (res.status === 403) {
+          setError('You can only view activity for GPs attached to your practice.')
+          return
+        }
+        if (res.status === 404) {
+          setError('Provider not found.')
+          return
+        }
+        if (!res.ok) {
+          let msg = `HTTP ${res.status}`
+          try { const body = await res.json(); if (body?.error) msg = body.error } catch {}
+          setError(msg)
+          return
+        }
+        const body = await res.json()
+        if (!cancelled) setData(body)
+      } catch {
+        if (!cancelled) setError('Connection error. Please try again.')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    load()
+    return () => { cancelled = true }
+  }, [target.id])
+
+  const provider = data?.provider || {}
+  const stats    = data?.stats_30d || {}
+  const recent   = Array.isArray(data?.recent_consults) ? data.recent_consults : []
+  const fallbackName = `${target.first_name || ''} ${target.last_name || ''}`.trim() || 'Provider'
+  const displayName  = (provider.first_name || provider.last_name)
+    ? `Dr ${(provider.first_name || '').trim()} ${(provider.last_name || '').trim()}`.trim()
+    : fallbackName
+
+  // Reuse the triage queue's colour thresholds on response time: amber > 15m,
+  // red > 30m. Applied to median (the more robust stat vs avg).
+  const medianSec = Number.isFinite(stats.median_response_seconds) ? stats.median_response_seconds : null
+  const medianMin = medianSec != null ? medianSec / 60 : null
+  const medianTone = medianMin == null ? undefined
+    : medianMin > 30 ? 'bad'
+    : medianMin > 15 ? 'warn'
+    : 'good'
+  const medianColor = medianTone === 'bad' ? RED : medianTone === 'warn' ? AMBER : medianTone === 'good' ? GREEN : NAVY
+  const medianBg    = medianTone === 'bad' ? '#FEE2E2' : medianTone === 'warn' ? '#FEF3C7' : medianTone === 'good' ? '#D1FAE5' : '#F1F5F9'
+
+  function fmtSeconds(sec) {
+    if (sec == null || !Number.isFinite(sec)) return '—'
+    const m = Math.floor(sec / 60)
+    const s = Math.round(sec % 60)
+    if (m === 0) return `${s}s`
+    return `${m}m ${String(s).padStart(2, '0')}s`
+  }
+
+  const rolePillLabel =
+    provider.role === 'practice_admin'    ? 'Practice admin' :
+    provider.role === 'practice_provider' ? 'Practice GP' :
+    'Staff'
+  const rolePillBg =
+    provider.role === 'practice_admin'    ? '#DBEAFE' :
+    provider.role === 'practice_provider' ? '#D1FAE5' :
+    '#F1F5F9'
+  const rolePillFg =
+    provider.role === 'practice_admin'    ? '#1D4ED8' :
+    provider.role === 'practice_provider' ? GREEN :
+    GREY
+
+  return (
+    <div onClick={onClose}
+      style={{ position: 'fixed', inset: 0, background: 'rgba(13,43,69,.4)', zIndex: 9200, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '2.5rem 1rem', overflowY: 'auto' }}>
+      <div onClick={e => e.stopPropagation()}
+        style={{ background: 'white', borderRadius: 10, boxShadow: '0 24px 48px rgba(0,0,0,.2)', width: '100%', maxWidth: 880, padding: '1.25rem 1.5rem', fontFamily: FF, color: NAVY }}>
+
+        {/* Header */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '1rem', marginBottom: '.75rem' }}>
+          <div style={{ minWidth: 0 }}>
+            <h2 style={{ margin: 0, fontSize: '1.125rem', color: NAVY, fontWeight: 800, lineHeight: 1.2 }}>
+              {displayName}
+              <span style={{ color: GREY, fontWeight: 500, fontSize: '.875rem', marginLeft: '.5rem' }}>— last 30 days</span>
+            </h2>
+            <div style={{ display: 'flex', gap: '.5rem', alignItems: 'center', marginTop: '.375rem', flexWrap: 'wrap' }}>
+              <span style={{ background: rolePillBg, color: rolePillFg, padding: '1px 7px', borderRadius: 2, fontSize: '.625rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '.04em' }}>
+                {rolePillLabel}
+              </span>
+              <span style={{ fontSize: '.6875rem', color: GREY }}>
+                Last active <span style={{ fontFamily: MONO }}>{fmtLastSeen(provider.last_seen_at)}</span>
+              </span>
+              <span style={{ fontSize: '.6875rem', color: GREY }}>·</span>
+              <span style={{ fontSize: '.6875rem', color: GREY, fontStyle: 'italic' }}>
+                at {practiceName}
+              </span>
+            </div>
+          </div>
+          <button onClick={onClose} aria-label="Close"
+            style={{ background: 'none', border: 'none', fontSize: '1.5rem', cursor: 'pointer', color: GREY, lineHeight: 1, padding: 0, flexShrink: 0 }}>
+            ×
+          </button>
+        </div>
+
+        <div style={{ fontSize: '.625rem', color: GREY, fontStyle: 'italic', marginBottom: '.625rem' }}>
+          Patient identifiers are redacted. You'll see initials and age only.
+        </div>
+
+        {loading && (
+          <div style={{ padding: '2rem', textAlign: 'center', color: GREY, fontSize: '.875rem' }}>
+            Loading activity…
+          </div>
+        )}
+
+        {!loading && error && (
+          <div style={{ background: '#FEE2E2', color: RED, border: '1px solid #FCA5A5', padding: '.5rem .75rem', borderRadius: 6, fontSize: '.8125rem', marginBottom: '.75rem' }}>
+            {error}
+          </div>
+        )}
+
+        {!loading && !error && data && (
+          <>
+            {/* 4 stat cards */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 0, border: `1px solid ${BORDER}`, borderRadius: 4, overflow: 'hidden', marginBottom: '.625rem' }}>
+              <OverviewStat label="Total consults" value={stats.total_consults ?? 0} sub="last 30 days" />
+              <OverviewStat label="Completed"      value={stats.completed ?? 0}
+                sub={stats.total_consults > 0 ? `${Math.round(((stats.completed || 0) / stats.total_consults) * 100)}% of total` : null}
+                tone="good" />
+              <OverviewStat label="Avg response"   value={fmtSeconds(stats.avg_response_seconds)} sub="queued → seen" />
+              <OverviewStat label="Avg consult"    value={stats.avg_consult_minutes != null ? `${stats.avg_consult_minutes}m` : '—'} sub="seen → completed" />
+            </div>
+
+            {/* Median response highlight row — reuses the triage-queue
+                wait-time thresholds: amber > 15m, red > 30m. */}
+            <div style={{
+              background: medianBg,
+              border: `1px solid ${medianColor}33`,
+              borderLeft: `3px solid ${medianColor}`,
+              borderRadius: 4,
+              padding: '.5rem .75rem',
+              marginBottom: '.75rem',
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '.75rem', flexWrap: 'wrap',
+            }}>
+              <div>
+                <div style={{ fontSize: '.625rem', color: medianColor, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '.05em' }}>
+                  Median response time
+                </div>
+                <div style={{ fontSize: '.75rem', color: medianColor, fontWeight: 700, marginTop: 1 }}>
+                  {medianTone === 'bad'  && 'Above 30-minute target — review on-call coverage.'}
+                  {medianTone === 'warn' && 'Above 15 minutes — monitor coverage.'}
+                  {medianTone === 'good' && 'Within target.'}
+                  {medianTone == null    && 'No response-time samples in the last 30 days.'}
+                </div>
+              </div>
+              <div style={{ fontFamily: MONO, fontSize: '1.125rem', color: medianColor, fontWeight: 800 }}>
+                {medianSec != null ? fmtSeconds(medianSec) : '—'}
+              </div>
+            </div>
+
+            {/* Recent consults table */}
+            <div style={{ fontSize: '.6875rem', color: GREY, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '.05em', marginBottom: '.375rem' }}>
+              Recent consults {recent.length > 0 ? `· ${recent.length}` : ''}
+            </div>
+            {recent.length === 0 ? (
+              <div style={{ padding: '.75rem 0', fontSize: '.8125rem', color: GREY, fontStyle: 'italic' }}>
+                No consults in the last 30 days.
+              </div>
+            ) : (
+              <DenseTable
+                columns={[
+                  { key: 'time',     label: 'Time',     width: '10rem' },
+                  { key: 'patient',  label: 'Patient',  width: '5rem', mono: true },
+                  { key: 'age',      label: 'Age',      width: '3rem' },
+                  { key: 'type',     label: 'Type',     width: '7rem' },
+                  { key: 'resp',     label: 'Response', width: '5rem' },
+                  { key: 'dur',      label: 'Duration', width: '5rem' },
+                  { key: 'status',   label: 'Status',   width: '8rem' },
+                ]}
+                rows={recent.map(r => {
+                  const sp = statusPillStyle(r.status)
+                  return {
+                    key: r.id,
+                    cells: {
+                      time:     <span style={{ fontFamily: MONO, color: NAVY }}>{fmtQueuedAt(r.created_at)}</span>,
+                      patient:  <span style={{ fontFamily: MONO, letterSpacing: '.06em', color: NAVY, fontWeight: 700 }}>{r.patient_initials || '—'}</span>,
+                      age:      r.patient_age != null ? r.patient_age : '—',
+                      type:     <span style={{ color: GREY }}>{(r.consult_type || '—').replace(/_/g, ' ')}</span>,
+                      resp:     <span style={{ fontFamily: MONO, color: NAVY }}>{fmtSeconds(r.response_seconds)}</span>,
+                      dur:      <span style={{ fontFamily: MONO, color: NAVY }}>{r.duration_minutes != null ? `${r.duration_minutes}m` : '—'}</span>,
+                      status:   (
+                        <span style={{ background: sp.bg, color: sp.color, padding: '1px 7px', borderRadius: 2, fontSize: '.625rem', fontWeight: 800, letterSpacing: '.05em', textTransform: 'uppercase', fontFamily: FF }}>
+                          {(r.status || '—').replace(/_/g, ' ')}
+                        </span>
+                      ),
+                    },
+                  }
+                })}
+              />
+            )}
+          </>
+        )}
+
+        <div style={{ display: 'flex', gap: '.5rem', justifyContent: 'flex-end', marginTop: '1rem' }}>
+          <button type="button" onClick={onClose}
+            style={{ background: TEAL, color: 'white', border: 'none', padding: '.5rem 1rem', borderRadius: 8, fontWeight: 600, cursor: 'pointer', fontFamily: FF, fontSize: '.8125rem' }}>
+            Close
           </button>
         </div>
       </div>
