@@ -99,9 +99,10 @@ export default async function handler(req, res) {
     'summary', 'consults', 'providers',
     'triage_queue', 'scheduled_appointments',
     'provider_activity', 'provider_week_appointments',
+    'practice_week_appointments',
   ])
   if (!VALID_ACTIONS.has(action)) {
-    return res.status(400).json({ error: 'action must be summary, consults, providers, triage_queue, scheduled_appointments, provider_activity, or provider_week_appointments' })
+    return res.status(400).json({ error: 'action must be summary, consults, providers, triage_queue, scheduled_appointments, provider_activity, provider_week_appointments, or practice_week_appointments' })
   }
 
   const supabase = admin()
@@ -123,6 +124,7 @@ export default async function handler(req, res) {
     scheduled_appointments: 'practice_admin_appointments_view',
     provider_activity:      'practice_admin_provider_activity_view',
     provider_week_appointments: 'practice_admin_provider_week_view',
+    practice_week_appointments: 'practice_admin_practice_week_view',
   }
   // provider_activity carries an extra target_provider_id; we stamp that
   // into metadata so any MOU / HIPC query can tell who looked at whom.
@@ -148,6 +150,81 @@ export default async function handler(req, res) {
   if (action === 'scheduled_appointments') return handleScheduledAppointments(req, res, supabase, practiceId)
   if (action === 'provider_activity')      return handleProviderActivity(req, res, supabase, practiceId, p)
   if (action === 'provider_week_appointments') return handleProviderWeekAppointments(req, res, supabase, practiceId)
+  if (action === 'practice_week_appointments') return handlePracticeWeekAppointments(req, res, supabase, practiceId)
+}
+
+// Whole-practice week appointments view. Returns every appointments_gp row
+// for every GP attached to this practice, within the given week, joined to
+// the shadow consultations row so the caller has patient initials + age
+// + consult_id (for Cancel) in one round-trip.
+//
+// Query: week_start=YYYY-MM-DD
+//
+// Authz: outer practice-manager gate. No per-provider cross-check needed —
+// we're already scoped to practiceId on both joins.
+//
+// PHI contract: the same initials + age only rule as every other practice-
+// admin action. patient_first_name / patient_last_name / patient_dob are
+// loaded via the join only to be collapsed to (initials, age) before return.
+async function handlePracticeWeekAppointments(req, res, supabase, practiceId) {
+  const weekStart = (req.query?.week_start || '').toString().trim()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(weekStart)) {
+    return res.status(400).json({ error: 'week_start must be YYYY-MM-DD' })
+  }
+  const startIso = `${weekStart}T00:00:00+12:00`
+  const endMs    = Date.parse(startIso) + 7 * 24 * 3600 * 1000
+  if (!Number.isFinite(Date.parse(startIso)) || !Number.isFinite(endMs)) {
+    return res.status(400).json({ error: 'invalid week_start' })
+  }
+  const endIso = new Date(endMs).toISOString()
+
+  // Get all GPs at this practice for the provider_id filter. Also used to
+  // project assigned_provider_name on each appointment row.
+  const { data: providerRows, error: pErr } = await supabase
+    .from('providers')
+    .select('id, first_name, last_name')
+    .eq('rural_practice_id', practiceId)
+    .eq('is_active', true)
+    .eq('is_provider', true)
+  if (pErr) return res.status(500).json({ error: pErr.message })
+  const providerIds = (providerRows || []).map(p => p.id)
+  if (providerIds.length === 0) {
+    return res.status(200).json({ appointments: [] })
+  }
+  const providerNameById = new Map()
+  for (const p of providerRows) {
+    providerNameById.set(p.id, `Dr ${[p.first_name, p.last_name].filter(Boolean).join(' ').trim() || '(unnamed)'}`)
+  }
+
+  const { data: rows, error } = await supabase
+    .from('appointments_gp')
+    .select('id, provider_id, slot_start, slot_end, booking_status, consultation_id, consultations(id, patient_first_name, patient_last_name, patient_dob, status)')
+    .in('provider_id', providerIds)
+    .gte('slot_start', startIso)
+    .lt('slot_start', endIso)
+    .not('booking_status', 'in', '(cancelled,no_show)')
+    .order('slot_start', { ascending: true })
+
+  if (error) return res.status(500).json({ error: error.message })
+
+  // PHI hand-off. initials + age only.
+  const out = (rows || []).map(r => {
+    const c = r.consultations || {}
+    return {
+      appointment_id:      r.id,
+      consultation_id:     c.id || r.consultation_id || null,
+      provider_id:         r.provider_id,
+      provider_name:       providerNameById.get(r.provider_id) || null,
+      slot_start:          r.slot_start,
+      slot_end:            r.slot_end,
+      booking_status:      r.booking_status,
+      consult_status:      c.status || null,
+      patient_initials:    initialsFor(c.patient_first_name, c.patient_last_name),
+      patient_age:         ageFromDob(c.patient_dob),
+    }
+  })
+
+  return res.status(200).json({ appointments: out })
 }
 
 // Week-view appointments for one GP at this practice. Returns every
