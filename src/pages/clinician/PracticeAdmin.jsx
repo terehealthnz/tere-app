@@ -239,6 +239,25 @@ function SectionRail({ sections, active, onJump, onSupport }) {
 
 // StoryboardField — two-line stacked label/value, tight, mono-option for IDs.
 // Mirrors the Epic treatment used on AdminPatients.
+// Top-nav tab button. Mirrors the look of Tere Health Acute Care's Admin nav:
+// pill-style buttons on the dark navy bar, active one gets a lighter fill.
+function TopNavTab({ label, active, onClick }) {
+  return (
+    <button onClick={onClick} disabled={active}
+      style={{
+        background: active ? 'rgba(255,255,255,.22)' : 'transparent',
+        color: active ? 'white' : 'rgba(255,255,255,.75)',
+        border: '1px solid rgba(255,255,255,.18)',
+        borderRadius: 4, padding: '.4rem .8rem',
+        fontFamily: FF, fontSize: '.8125rem', fontWeight: active ? 700 : 500,
+        cursor: active ? 'default' : 'pointer',
+        whiteSpace: 'nowrap',
+      }}>
+      {label}
+    </button>
+  )
+}
+
 function StoryboardField({ label, value, mono, tone }) {
   const colorMap = { good: GREEN, warn: AMBER, bad: RED }
   return (
@@ -791,10 +810,15 @@ export default function PracticeAdmin() {
             Practice · Manager view
           </span>
         </div>
-        <button onClick={handleSignOut}
-          style={{ background: 'rgba(255,255,255,.12)', color: 'rgba(255,255,255,.95)', border: 'none', borderRadius: 4, padding: '.4rem .8rem', fontFamily: FF, fontSize: '.8125rem', cursor: 'pointer' }}>
-          Sign out
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '.375rem' }}>
+          <TopNavTab label="Dashboard"    active onClick={() => {}} />
+          <TopNavTab label="Triage queue" onClick={() => navigate('/practice-admin/queue')} />
+          <TopNavTab label="Appointments" onClick={() => navigate('/practice-admin/appointments')} />
+          <button onClick={handleSignOut}
+            style={{ marginLeft: '.5rem', background: 'rgba(255,255,255,.12)', color: 'rgba(255,255,255,.95)', border: 'none', borderRadius: 4, padding: '.4rem .8rem', fontFamily: FF, fontSize: '.8125rem', cursor: 'pointer' }}>
+            Sign out
+          </button>
+        </div>
       </nav>
 
       <div style={{ maxWidth: 1180, margin: '0 auto', padding: '.75rem 1rem 3rem' }}>

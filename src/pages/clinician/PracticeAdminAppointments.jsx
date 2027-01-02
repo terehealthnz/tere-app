@@ -87,6 +87,25 @@ function cachedProviders() {
 function cachePractice(p)   { try { sessionStorage.setItem('practiceAdminCache.practice',   JSON.stringify(p || null)) } catch {} }
 function cacheProviders(ps) { try { sessionStorage.setItem('practiceAdminCache.providers', JSON.stringify(ps || []))   } catch {} }
 
+// Top-nav tab — same look as PracticeAdmin.jsx + PracticeAdminQueue.jsx so
+// all three practice surfaces share one nav pattern.
+function TopNavTab({ label, active, onClick }) {
+  return (
+    <button onClick={onClick} disabled={active}
+      style={{
+        background: active ? 'rgba(255,255,255,.22)' : 'transparent',
+        color: active ? 'white' : 'rgba(255,255,255,.75)',
+        border: '1px solid rgba(255,255,255,.18)',
+        borderRadius: 4, padding: '.4rem .8rem',
+        fontFamily: FF, fontSize: '.8125rem', fontWeight: active ? 700 : 500,
+        cursor: active ? 'default' : 'pointer',
+        whiteSpace: 'nowrap',
+      }}>
+      {label}
+    </button>
+  )
+}
+
 export default function PracticeAdminAppointments() {
   const navigate = useNavigate()
   const cachedP  = useMemo(() => cachedPractice(), [])
@@ -287,18 +306,19 @@ export default function PracticeAdminAppointments() {
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', minWidth: 0 }}>
           <span style={{ fontFamily: 'Cormorant Garamond, serif', fontStyle: 'italic', color: '#D4EEF0', fontSize: '1.2rem' }}>Tere</span>
-          <button onClick={() => navigate('/practice-admin')}
-            style={{ background: 'rgba(255,255,255,.12)', color: 'rgba(255,255,255,.95)', border: 'none', borderRadius: 4, padding: '.3rem .7rem', fontFamily: FF, fontSize: '.75rem', cursor: 'pointer' }}>
-            ← Dashboard
-          </button>
-          <span style={{ color: 'rgba(255,255,255,.55)', fontSize: '.75rem', letterSpacing: '.05em', textTransform: 'uppercase' }}>
+          <span style={{ color: 'rgba(255,255,255,.4)', fontSize: '.75rem', letterSpacing: '.05em', textTransform: 'uppercase', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             Appointments · {practice?.name || 'practice'}
           </span>
         </div>
-        <button onClick={handleSignOut}
-          style={{ background: 'rgba(255,255,255,.12)', color: 'rgba(255,255,255,.95)', border: 'none', borderRadius: 4, padding: '.4rem .8rem', fontFamily: FF, fontSize: '.8125rem', cursor: 'pointer' }}>
-          Sign out
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '.375rem' }}>
+          <TopNavTab label="Dashboard"    onClick={() => navigate('/practice-admin')} />
+          <TopNavTab label="Triage queue" onClick={() => navigate('/practice-admin/queue')} />
+          <TopNavTab label="Appointments" active onClick={() => {}} />
+          <button onClick={handleSignOut}
+            style={{ marginLeft: '.5rem', background: 'rgba(255,255,255,.12)', color: 'rgba(255,255,255,.95)', border: 'none', borderRadius: 4, padding: '.4rem .8rem', fontFamily: FF, fontSize: '.8125rem', cursor: 'pointer' }}>
+            Sign out
+          </button>
+        </div>
       </nav>
 
       <div style={{ maxWidth: 1400, margin: '0 auto', padding: '1rem 1.25rem 3rem' }}>
