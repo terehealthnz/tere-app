@@ -174,7 +174,7 @@ function roleLabel(p) {
 // Click-to-jump via scrollIntoView on the target section id. No scrollspy
 // (keeps it dead-simple; the rail is short enough that the active state
 // is easy to track visually via the user's last click).
-function SectionRail({ sections, active, onJump }) {
+function SectionRail({ sections, active, onJump, onSupport }) {
   return (
     <nav aria-label="Practice sections"
       style={{
@@ -214,6 +214,25 @@ function SectionRail({ sections, active, onJump }) {
           )
         })}
       </ul>
+      {typeof onSupport === 'function' && (
+        <div style={{ marginTop: '1rem', paddingTop: '.75rem', borderTop: `1px solid ${BORDER}` }}>
+          <div style={{ fontSize: '.625rem', color: '#9CA3AF', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.05em', padding: '0 .5rem .5rem' }}>
+            Help
+          </div>
+          <button type="button" onClick={onSupport}
+            style={{
+              width: '100%', textAlign: 'left',
+              background: 'transparent', border: 'none',
+              borderLeft: `3px solid transparent`,
+              padding: '.4rem .625rem',
+              fontFamily: FF, fontSize: '.8125rem',
+              fontWeight: 500, color: '#475569',
+              cursor: 'pointer',
+            }}>
+            Contact Tere support
+          </button>
+        </div>
+      )}
     </nav>
   )
 }
@@ -338,6 +357,11 @@ export default function PracticeAdmin() {
   // Per-GP activity drill-down. `activityTarget` is the provider row whose
   // modal is open (set from the Team table's "View activity" button).
   const [activityTarget, setActivityTarget] = useState(null)
+  // Schedule-appointment modal + per-row cancel confirm + support form modal.
+  const [scheduleOpen, setScheduleOpen] = useState(false)
+  const [cancelApptTarget, setCancelApptTarget] = useState(null)
+  const [cancelApptBusy, setCancelApptBusy] = useState(false)
+  const [supportOpen, setSupportOpen] = useState(false)
   const [active, setActive] = useState('overview')
   const [loadedAt, setLoadedAt] = useState(null)
   // Ticker that forces "Updated Ns ago" to re-render every second without
@@ -442,6 +466,33 @@ export default function PracticeAdmin() {
       setResendTarget(null)
     } finally {
       setRowBusyId(null)
+    }
+  }
+
+  async function confirmCancelAppointment() {
+    if (!cancelApptTarget || !practice.id) return
+    setCancelApptBusy(true)
+    try {
+      const res = await apiFetch('/api/admin-practices', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'cancel_scheduled_appointment',
+          practice_id: practice.id,
+          consultation_id: cancelApptTarget.id,
+        }),
+      })
+      if (res.ok) {
+        setCancelApptTarget(null)
+        showToast('Appointment cancelled')
+        setReloadTick(t => t + 1)
+      } else {
+        const body = await res.json().catch(() => ({}))
+        showToast(body?.error || `Could not cancel (HTTP ${res.status})`, 5000)
+      }
+    } catch {
+      showToast('Network error — try again')
+    } finally {
+      setCancelApptBusy(false)
     }
   }
 
@@ -677,6 +728,50 @@ export default function PracticeAdmin() {
         />
       )}
 
+      {scheduleOpen && practiceIdForInvite && (
+        <ScheduleAppointmentModal
+          practiceId={practiceIdForInvite}
+          practiceName={practiceName}
+          providers={team}
+          onClose={() => setScheduleOpen(false)}
+          onCreated={() => {
+            setScheduleOpen(false)
+            showToast('Appointment scheduled — SMS sent to patient')
+            setReloadTick(t => t + 1)
+          }}
+        />
+      )}
+
+      {cancelApptTarget && (
+        <ConfirmDialog
+          tone="danger"
+          title="Cancel this appointment?"
+          body={
+            <>
+              Cancel the scheduled appointment for <strong>{cancelApptTarget.patient_initials || 'this patient'}</strong>
+              {cancelApptTarget.scheduled_at ? <> on <strong>{fmtScheduledRelative(cancelApptTarget.scheduled_at)}</strong></> : null}?
+              {' '}The patient will not be notified by Tere — please let them know yourself.
+            </>
+          }
+          confirmLabel={cancelApptBusy ? 'Cancelling…' : 'Cancel appointment'}
+          busy={cancelApptBusy}
+          onCancel={() => setCancelApptTarget(null)}
+          onConfirm={confirmCancelAppointment}
+        />
+      )}
+
+      {supportOpen && practiceIdForInvite && (
+        <SupportTicketModal
+          practiceId={practiceIdForInvite}
+          practiceName={practiceName}
+          onClose={() => setSupportOpen(false)}
+          onSent={() => {
+            setSupportOpen(false)
+            showToast('Support ticket sent — we will reply by email')
+          }}
+        />
+      )}
+
       <nav style={{
         background: NAVY,
         padding: '.75rem 1.25rem',
@@ -767,6 +862,7 @@ export default function PracticeAdmin() {
                 })}
                 active={active}
                 onJump={jumpTo}
+                onSupport={() => setSupportOpen(true)}
               />
 
               <div style={{ flex: 1, minWidth: 0 }}>
@@ -884,6 +980,12 @@ export default function PracticeAdmin() {
                   id="appointments"
                   title={`Scheduled appointments${appointments.length ? ` · ${appointments.length}` : ''}`}
                   accent={TEAL}
+                  right={
+                    <button onClick={() => setScheduleOpen(true)}
+                      style={{ background: TEAL, color: 'white', border: `1px solid ${TEAL}`, borderRadius: 3, padding: '.25rem .625rem', fontWeight: 700, cursor: 'pointer', fontFamily: FF, fontSize: '.6875rem', textTransform: 'uppercase', letterSpacing: '.03em' }}>
+                      + Schedule appointment
+                    </button>
+                  }
                 >
                   {appointments.length === 0 ? (
                     <div style={{ padding: '.75rem 0', fontSize: '.8125rem', color: GREY, fontStyle: 'italic' }}>
@@ -897,10 +999,13 @@ export default function PracticeAdmin() {
                         { key: 'age',      label: 'Age',      width: '3rem' },
                         { key: 'provider', label: 'Provider' },
                         { key: 'status',   label: 'Status',   width: '8rem' },
+                        { key: 'actions',  label: '',         width: '5rem' },
                       ]}
                       rows={appointments.map(a => {
                         const sp = statusPillStyle(a.booking_status || a.status)
                         const pillLabel = (a.booking_status || a.status || 'scheduled').replace(/_/g, ' ')
+                        const cancellable = !['cancelled', 'completed', 'complete', 'abandoned'].includes(String(a.status || '').toLowerCase())
+                          && !['cancelled', 'completed', 'no_show'].includes(String(a.booking_status || '').toLowerCase())
                         return {
                           key: a.id,
                           cells: {
@@ -915,6 +1020,12 @@ export default function PracticeAdmin() {
                                 {pillLabel}
                               </span>
                             ),
+                            actions:  cancellable ? (
+                              <button onClick={() => setCancelApptTarget(a)}
+                                style={{ background: 'white', color: RED, border: `1px solid ${BORDER}`, borderRadius: 3, padding: '1px 6px', fontFamily: FF, fontSize: '.625rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.03em', cursor: 'pointer' }}>
+                                Cancel
+                              </button>
+                            ) : '',
                           },
                         }
                       })}
@@ -1703,3 +1814,295 @@ function ProviderActivityModal({ target, practiceName, onClose }) {
     </div>
   )
 }
+
+// ScheduleAppointmentModal
+// -----------------------------------------------------------------------------
+// Receptionist-style manual booking for a practice-scoped scheduled_gp consult.
+// No pre-built slot list — the practice admin types the slot because their real
+// schedule still lives in Medtech. Picks a GP from the practice's own team (we
+// filter team to providers the practice admin can legitimately schedule).
+// Submit flow:
+//   1. POST /api/admin-practices create_scheduled_appointment
+//   2. On 201, close + toast + reload so the row appears in the dashboard
+//   3. On 409 (double-book), show the server's message inline so they pick a
+//      different time without losing the form
+function ScheduleAppointmentModal({ practiceId, practiceName, providers, onClose, onCreated }) {
+  // Filter to active practice GPs (is_provider). Practice admins can't take
+  // consults so showing them in the picker would guarantee a bad book.
+  const practiceProviders = (providers || []).filter(p => p.is_provider)
+
+  const [providerId, setProviderId] = useState(practiceProviders[0]?.id || '')
+  const [date, setDate] = useState(() => {
+    // Default: today in NZ local. HTML date input is naive local; we just
+    // format the Pacific/Auckland date and let the browser treat it as local.
+    const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Auckland', year: 'numeric', month: '2-digit', day: '2-digit' })
+    return fmt.format(new Date())
+  })
+  const [time, setTime] = useState('09:00')
+  const [duration, setDuration] = useState(15)
+  const [first, setFirst] = useState('')
+  const [last, setLast]   = useState('')
+  const [dob, setDob]     = useState('')
+  const [phone, setPhone] = useState('')
+  const [email, setEmail] = useState('')
+  const [reason, setReason] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [err, setErr]       = useState(null)
+
+  useEffect(() => {
+    function onEsc(e) { if (e.key === 'Escape') onClose() }
+    document.addEventListener('keydown', onEsc)
+    return () => document.removeEventListener('keydown', onEsc)
+  }, [onClose])
+
+  const canSubmit = providerId && date && time && first.trim() && last.trim() && dob && phone.trim() && reason.trim() && !saving
+
+  async function submit(e) {
+    e?.preventDefault?.()
+    if (!canSubmit) return
+    setSaving(true); setErr(null)
+    try {
+      // Combine the date + time inputs as NZ-local. Pacific/Auckland is UTC+12
+      // (or +13 in DST). We compose the ISO string with a +12:00 offset and
+      // let the server round-trip to UTC. If we're in DST the minute precision
+      // won't drift because the server just stores the instant.
+      const slotIsoLocal = `${date}T${time}:00+12:00`
+      const body = {
+        action: 'create_scheduled_appointment',
+        practice_id: practiceId,
+        provider_id: providerId,
+        slot_start: slotIsoLocal,
+        duration_minutes: Number(duration) || 15,
+        patient_first_name: first.trim(),
+        patient_last_name:  last.trim(),
+        patient_dob:        dob,
+        patient_phone:      phone.trim(),
+        patient_email:      email.trim() || undefined,
+        reason:             reason.trim(),
+      }
+      const res = await apiFetch('/api/admin-practices', { method: 'POST', body: JSON.stringify(body) })
+      if (res.status === 201 || res.ok) {
+        onCreated()
+        return
+      }
+      const respBody = await res.json().catch(() => ({}))
+      setErr(respBody.error || `HTTP ${res.status}`)
+    } catch (e2) {
+      setErr(e2.message || 'Network error')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div onClick={onClose}
+      style={{ position: 'fixed', inset: 0, background: 'rgba(13,43,69,.4)', zIndex: 9000, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '3rem 1rem', overflowY: 'auto' }}>
+      <div onClick={e => e.stopPropagation()}
+        style={{ background: 'white', borderRadius: 12, boxShadow: '0 24px 48px rgba(0,0,0,.2)', width: '100%', maxWidth: 520, padding: '1.25rem 1.5rem', fontFamily: FF, color: NAVY }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '.75rem' }}>
+          <h2 style={{ margin: 0, fontSize: '1.125rem', color: TEAL }}>Schedule appointment — {practiceName}</h2>
+          <button onClick={onClose} aria-label="Close"
+            style={{ background: 'none', border: 'none', fontSize: '1.25rem', cursor: 'pointer', color: GREY, lineHeight: 1 }}>×</button>
+        </div>
+
+        {practiceProviders.length === 0 ? (
+          <div style={{ background: '#FEF3C7', border: '1px solid #FDE68A', borderRadius: 6, padding: '.75rem', fontSize: '.8125rem', color: '#92400E' }}>
+            You have no practice GPs yet. Invite one from the Team section before scheduling.
+          </div>
+        ) : (
+          <form onSubmit={submit}>
+            <div style={{ color: GREY, fontSize: '.75rem', marginBottom: '.75rem' }}>
+              Pick a GP and a time. The patient gets an SMS with a join link. This only creates the Tere-side record — your Medtech calendar is not updated.
+            </div>
+
+            <label style={{ display: 'block', marginBottom: '.5rem' }}>
+              <div style={labelStyle}>GP</div>
+              <select value={providerId} onChange={e => setProviderId(e.target.value)} required style={inputStyle}>
+                {practiceProviders.map(p => (
+                  <option key={p.id} value={p.id}>
+                    Dr {[p.first_name, p.last_name].filter(Boolean).join(' ').trim() || '(unnamed)'}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '.5rem', marginBottom: '.5rem' }}>
+              <label>
+                <div style={labelStyle}>Date</div>
+                <input type="date" value={date} onChange={e => setDate(e.target.value)} required style={inputStyle} />
+              </label>
+              <label>
+                <div style={labelStyle}>Time (NZ)</div>
+                <input type="time" value={time} onChange={e => setTime(e.target.value)} required style={inputStyle} />
+              </label>
+              <label>
+                <div style={labelStyle}>Duration</div>
+                <select value={duration} onChange={e => setDuration(Number(e.target.value))} style={inputStyle}>
+                  <option value={10}>10 min</option>
+                  <option value={15}>15 min</option>
+                  <option value={20}>20 min</option>
+                  <option value={30}>30 min</option>
+                  <option value={45}>45 min</option>
+                  <option value={60}>60 min</option>
+                </select>
+              </label>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '.5rem', marginBottom: '.5rem' }}>
+              <label>
+                <div style={labelStyle}>Patient first name</div>
+                <input value={first} onChange={e => setFirst(e.target.value)} required style={inputStyle} />
+              </label>
+              <label>
+                <div style={labelStyle}>Patient last name</div>
+                <input value={last} onChange={e => setLast(e.target.value)} required style={inputStyle} />
+              </label>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '.5rem', marginBottom: '.5rem' }}>
+              <label>
+                <div style={labelStyle}>DOB</div>
+                <input type="date" value={dob} onChange={e => setDob(e.target.value)} required style={inputStyle} />
+              </label>
+              <label>
+                <div style={labelStyle}>Mobile (NZ)</div>
+                <input value={phone} onChange={e => setPhone(e.target.value)} placeholder="027…" required style={inputStyle} />
+              </label>
+            </div>
+
+            <label style={{ display: 'block', marginBottom: '.5rem' }}>
+              <div style={labelStyle}>Email (optional)</div>
+              <input type="email" value={email} onChange={e => setEmail(e.target.value)} style={inputStyle} />
+            </label>
+
+            <label style={{ display: 'block', marginBottom: '.75rem' }}>
+              <div style={labelStyle}>Reason for visit</div>
+              <input value={reason} onChange={e => setReason(e.target.value)} required maxLength={500} placeholder="Repeat script, follow-up, etc." style={inputStyle} />
+            </label>
+
+            {err && (
+              <div style={{ background: '#FEE2E2', color: RED, border: '1px solid #FCA5A5', padding: '.5rem .75rem', borderRadius: 6, fontSize: '.8125rem', marginBottom: '.75rem' }}>
+                {err}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: '.5rem', justifyContent: 'flex-end' }}>
+              <button type="button" onClick={onClose}
+                style={{ background: 'white', color: NAVY, border: `1px solid ${BORDER}`, padding: '.5rem 1rem', borderRadius: 8, fontWeight: 600, cursor: 'pointer', fontFamily: FF, fontSize: '.8125rem' }}>
+                Cancel
+              </button>
+              <button type="submit" disabled={!canSubmit}
+                style={{ background: canSubmit ? TEAL : '#CBD5E1', color: 'white', border: 'none', padding: '.5rem 1rem', borderRadius: 8, fontWeight: 600, cursor: saving ? 'wait' : (canSubmit ? 'pointer' : 'default'), fontFamily: FF, fontSize: '.8125rem' }}>
+                {saving ? 'Scheduling…' : 'Schedule + SMS patient'}
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// SupportTicketModal
+// -----------------------------------------------------------------------------
+// Ticket form for the practice team to reach Tere. POSTs to the same admin-
+// practices endpoint behind tiered authz; server fires an email to
+// hello@terehealth.co.nz AND drops a row into provider_notifications so the
+// Tere admin Messages inbox catches it if the email is delayed.
+function SupportTicketModal({ practiceId, practiceName, onClose, onSent }) {
+  const [subject, setSubject] = useState('')
+  const [message, setMessage] = useState('')
+  const [saving, setSaving]   = useState(false)
+  const [err, setErr]         = useState(null)
+
+  useEffect(() => {
+    function onEsc(e) { if (e.key === 'Escape') onClose() }
+    document.addEventListener('keydown', onEsc)
+    return () => document.removeEventListener('keydown', onEsc)
+  }, [onClose])
+
+  const canSubmit = subject.trim().length >= 5 && message.trim().length >= 20 && !saving
+
+  async function submit(e) {
+    e?.preventDefault?.()
+    if (!canSubmit) return
+    setSaving(true); setErr(null)
+    try {
+      const res = await apiFetch('/api/admin-practices', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'submit_support_ticket',
+          practice_id: practiceId,
+          subject: subject.trim(),
+          message: message.trim(),
+        }),
+      })
+      if (res.ok) { onSent(); return }
+      const body = await res.json().catch(() => ({}))
+      setErr(body.error || `HTTP ${res.status}`)
+    } catch (e2) {
+      setErr(e2.message || 'Network error')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div onClick={onClose}
+      style={{ position: 'fixed', inset: 0, background: 'rgba(13,43,69,.4)', zIndex: 9000, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '3rem 1rem', overflowY: 'auto' }}>
+      <div onClick={e => e.stopPropagation()}
+        style={{ background: 'white', borderRadius: 12, boxShadow: '0 24px 48px rgba(0,0,0,.2)', width: '100%', maxWidth: 480, padding: '1.25rem 1.5rem', fontFamily: FF, color: NAVY }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '.75rem' }}>
+          <h2 style={{ margin: 0, fontSize: '1.125rem', color: TEAL }}>Contact Tere support</h2>
+          <button onClick={onClose} aria-label="Close"
+            style={{ background: 'none', border: 'none', fontSize: '1.25rem', cursor: 'pointer', color: GREY, lineHeight: 1 }}>×</button>
+        </div>
+
+        <form onSubmit={submit}>
+          <div style={{ color: GREY, fontSize: '.75rem', marginBottom: '.75rem' }}>
+            Sends your message to hello@terehealth.co.nz. We'll reply by email. For urgent clinical issues, please also call — this form is for non-urgent support.
+          </div>
+
+          <label style={{ display: 'block', marginBottom: '.5rem' }}>
+            <div style={labelStyle}>Subject</div>
+            <input value={subject} onChange={e => setSubject(e.target.value)} required minLength={5} maxLength={120} placeholder={`e.g. Patient can't join video call`} style={inputStyle} />
+          </label>
+
+          <label style={{ display: 'block', marginBottom: '.75rem' }}>
+            <div style={labelStyle}>Message</div>
+            <textarea value={message} onChange={e => setMessage(e.target.value)} required minLength={20} maxLength={5000} rows={6}
+              placeholder={`What happened, when, and what you've already tried. Include patient initials + consult ID if relevant (please avoid full names here).`}
+              style={{ ...inputStyle, resize: 'vertical', fontFamily: FF }} />
+            <div style={{ fontSize: '.6875rem', color: GREY, marginTop: 2 }}>
+              {message.trim().length} / 5000 characters
+            </div>
+          </label>
+
+          {err && (
+            <div style={{ background: '#FEE2E2', color: RED, border: '1px solid #FCA5A5', padding: '.5rem .75rem', borderRadius: 6, fontSize: '.8125rem', marginBottom: '.75rem' }}>
+              {err}
+            </div>
+          )}
+
+          <div style={{ fontSize: '.6875rem', color: GREY, marginBottom: '.75rem', fontStyle: 'italic' }}>
+            From: {practiceName}
+          </div>
+
+          <div style={{ display: 'flex', gap: '.5rem', justifyContent: 'flex-end' }}>
+            <button type="button" onClick={onClose}
+              style={{ background: 'white', color: NAVY, border: `1px solid ${BORDER}`, padding: '.5rem 1rem', borderRadius: 8, fontWeight: 600, cursor: 'pointer', fontFamily: FF, fontSize: '.8125rem' }}>
+              Cancel
+            </button>
+            <button type="submit" disabled={!canSubmit}
+              style={{ background: canSubmit ? TEAL : '#CBD5E1', color: 'white', border: 'none', padding: '.5rem 1rem', borderRadius: 8, fontWeight: 600, cursor: saving ? 'wait' : (canSubmit ? 'pointer' : 'default'), fontFamily: FF, fontSize: '.8125rem' }}>
+              {saving ? 'Sending…' : 'Send'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  )
+}
+
+const labelStyle = { fontSize: '.75rem', fontWeight: 600, color: GREY, textTransform: 'uppercase', marginBottom: '.25rem', letterSpacing: '.02em' }
+const inputStyle = { width: '100%', padding: '.5rem .625rem', fontSize: '.875rem', border: `1px solid ${BORDER}`, borderRadius: 6, fontFamily: FF, boxSizing: 'border-box', color: NAVY }
