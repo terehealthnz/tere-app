@@ -271,12 +271,75 @@ async function handlePost(req, res, auth) {
     if (!requireTereAdmin(res, auth)) return
     return handleUnassignProvider(req, res, auth, body)
   }
+  if (action === 'delete_practice') {
+    if (!requireTereAdmin(res, auth)) return
+    return handleDeletePractice(req, res, auth, body)
+  }
 
   // Tiered: Tere admin OR PHO coordinator OR practice manager — scope checks
   // live inside the handler since they depend on the target practice's PHO.
   if (action === 'invite_practice_staff') return handleInvitePracticeStaff(req, res, auth, body)
 
-  return res.status(400).json({ error: 'Unknown action. Use update, create, rotate_access_code, assign_provider, unassign_provider, or invite_practice_staff.' })
+  return res.status(400).json({ error: 'Unknown action. Use update, create, rotate_access_code, assign_provider, unassign_provider, delete_practice, or invite_practice_staff.' })
+}
+
+// Hard delete a rural_practices row. Blocks with a 409 if any dependent rows
+// exist (consultations, attached providers, platform_invoices) — those have
+// long-retention / audit implications, so deactivate is the right move for
+// practices with history. Deletion is only intended for placeholder rows
+// created during onboarding that never saw real traffic.
+async function handleDeletePractice(req, res, auth, body) {
+  const practiceId = String(body.practice_id || '').trim()
+  if (!practiceId) return res.status(400).json({ error: 'practice_id required' })
+
+  const supabase = admin()
+
+  const { data: practice, error: pErr } = await supabase
+    .from('rural_practices')
+    .select('id, name, slug, active')
+    .eq('id', practiceId)
+    .maybeSingle()
+  if (pErr) return res.status(500).json({ error: pErr.message })
+  if (!practice) return res.status(404).json({ error: 'Practice not found' })
+
+  // Pre-flight dependency counts.
+  const [consultCount, providerCount, invoiceCount] = await Promise.all([
+    supabase.from('consultations').select('id', { count: 'exact', head: true }).eq('rural_practice_id', practiceId),
+    supabase.from('providers').select('id', { count: 'exact', head: true }).eq('rural_practice_id', practiceId),
+    supabase.from('platform_invoices').select('id', { count: 'exact', head: true }).eq('rural_practice_id', practiceId),
+  ])
+
+  const counts = {
+    consultations: consultCount.count || 0,
+    providers: providerCount.count || 0,
+    invoices: invoiceCount.count || 0,
+  }
+  const total = counts.consultations + counts.providers + counts.invoices
+  if (total > 0) {
+    return res.status(409).json({
+      error: 'Practice has dependent rows. Deactivate instead of delete.',
+      counts,
+      suggestion: 'Flip Status to inactive on the Edit practice form — preserves audit + history.',
+    })
+  }
+
+  const { error: delErr } = await supabase
+    .from('rural_practices')
+    .delete()
+    .eq('id', practiceId)
+  if (delErr) { console.error('[admin-practices] delete failed:', delErr); return res.status(500).json({ error: delErr.message }) }
+
+  try {
+    await supabase.from('audit_logs').insert({
+      event_type: 'practice_deleted',
+      provider_id: auth.provider.id,
+      resource_type: 'rural_practice',
+      resource_id: practiceId,
+      metadata: { name: practice.name, slug: practice.slug, was_active: practice.active },
+    })
+  } catch { /* best-effort */ }
+
+  return res.status(200).json({ ok: true, deleted_practice_id: practiceId, name: practice.name })
 }
 
 async function handleUpdate(req, res, auth, body) {

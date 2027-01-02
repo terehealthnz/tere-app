@@ -351,6 +351,11 @@ export default function AdminPractices() {
               showToast('err', e.message, 4000)
             }
           }}
+          onDeleted={(id) => {
+            showToast('ok', `${editing.name} deleted.`, 3500)
+            setEditing(null)
+            load()
+          }}
         />
       )}
 
@@ -374,7 +379,7 @@ export default function AdminPractices() {
   )
 }
 
-function EditModal({ practice, onClose, onSave, onRotate }) {
+function EditModal({ practice, onClose, onSave, onRotate, onDeleted }) {
   const [form, setForm] = useState({
     billing_email: practice.billing_email || '',
     billing_contact_name: practice.billing_contact_name || '',
@@ -387,6 +392,35 @@ function EditModal({ practice, onClose, onSave, onRotate }) {
   })
   const [saving, setSaving] = useState(false)
   const [rotating, setRotating] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+
+  async function doDelete() {
+    const typed = prompt(`Delete ${practice.name} permanently?\n\nThis hard-deletes the rural_practices row. Blocked if any consults / providers / invoices are attached (deactivate instead in that case).\n\nType the practice name to confirm:`)
+    if (typed !== practice.name) {
+      if (typed !== null) alert('Name did not match. Delete cancelled.')
+      return
+    }
+    setDeleting(true)
+    try {
+      const res = await apiFetch('/api/admin-practices', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'delete_practice', practice_id: practice.id }),
+      })
+      const j = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        if (res.status === 409 && j.counts) {
+          alert(`Cannot delete — practice has:\n  • ${j.counts.consultations} consult(s)\n  • ${j.counts.providers} attached provider(s)\n  • ${j.counts.invoices} invoice(s)\n\n${j.suggestion || 'Deactivate instead.'}`)
+          return
+        }
+        throw new Error(j.error || `HTTP ${res.status}`)
+      }
+      if (onDeleted) onDeleted(practice.id)
+    } catch (e) {
+      alert(`Delete failed: ${e.message}`)
+    } finally {
+      setDeleting(false)
+    }
+  }
 
   function set(key, val) { setForm(f => ({ ...f, [key]: val })) }
 
@@ -469,15 +503,21 @@ function EditModal({ practice, onClose, onSave, onRotate }) {
         </button>
       </div>
 
-      <div style={{ display:'flex', gap:'.5rem', justifyContent:'flex-end', marginTop:'1rem' }}>
-        <button type="button" onClick={onClose}
-          style={{ background:'white', color:NAVY, border:'1px solid #CBD5E1', padding:'.5rem 1rem', borderRadius:8, fontWeight:600, cursor:'pointer', fontFamily:FF, fontSize:'.8125rem' }}>
-          Cancel
+      <div style={{ display:'flex', gap:'.5rem', justifyContent:'space-between', alignItems:'center', marginTop:'1rem' }}>
+        <button type="button" onClick={doDelete} disabled={deleting || saving}
+          style={{ background:'white', color:'#B91C1C', border:'1px solid #FCA5A5', padding:'.5rem 1rem', borderRadius:8, fontWeight:600, cursor: deleting ? 'wait' : 'pointer', fontFamily:FF, fontSize:'.8125rem' }}>
+          {deleting ? 'Deleting…' : 'Delete practice'}
         </button>
-        <button type="button" onClick={submit} disabled={saving}
-          style={{ background: saving ? '#CBD5E1' : TEAL, color:'white', border:'none', padding:'.5rem 1rem', borderRadius:8, fontWeight:600, cursor: saving ? 'wait' : 'pointer', fontFamily:FF, fontSize:'.8125rem' }}>
-          {saving ? 'Saving…' : 'Save changes'}
-        </button>
+        <div style={{ display:'flex', gap:'.5rem' }}>
+          <button type="button" onClick={onClose}
+            style={{ background:'white', color:NAVY, border:'1px solid #CBD5E1', padding:'.5rem 1rem', borderRadius:8, fontWeight:600, cursor:'pointer', fontFamily:FF, fontSize:'.8125rem' }}>
+            Cancel
+          </button>
+          <button type="button" onClick={submit} disabled={saving}
+            style={{ background: saving ? '#CBD5E1' : TEAL, color:'white', border:'none', padding:'.5rem 1rem', borderRadius:8, fontWeight:600, cursor: saving ? 'wait' : 'pointer', fontFamily:FF, fontSize:'.8125rem' }}>
+            {saving ? 'Saving…' : 'Save changes'}
+          </button>
+        </div>
       </div>
     </ModalShell>
   )
