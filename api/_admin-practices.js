@@ -986,7 +986,7 @@ async function sendPracticeStaffWelcomeEmail(provider, initialPin, practice, rol
   if (!hasEmailProvider()) return
   if (!provider?.email || !initialPin) return
   const roleLabel = role === 'practice_admin' ? 'practice administrator' : 'practice GP'
-  const loginUrl = 'https://terehealth.co.nz/clinician'
+  const loginUrl = 'https://terehealth.co.nz/login'
   try {
     await sendEmail({
       from:    'Tere Health <hello@terehealth.co.nz>',

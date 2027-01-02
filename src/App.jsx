@@ -419,6 +419,8 @@ export default function App() {
         <Route path="/provider/earnings"      element={<ProviderEarnings embedded={false} />} />
         <Route path="/provider/test-call"     element={<ProviderTestCall />} />
         <Route path="/clinician"              element={<ClinicianLogin />} />
+        <Route path="/login"                  element={<ClinicianLogin />} />
+        <Route path="/staff"                  element={<ClinicianLogin />} />
         <Route path="/clinician/dashboard"    element={<Dashboard />} />
         <Route path="/clinician/profile"      element={<MyProfile />} />
         <Route path="/clinician/rural-shifts" element={<MyRuralShifts />} />
