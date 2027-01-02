@@ -1503,12 +1503,17 @@ function MenuTab({ navigate, displayName, isAdmin }) {
 // ── Bottom nav ────────────────────────────────────────────────────────────────
 
 function BottomNav({ tab, setTab, queueBadge, notesBadge, msgBadge, teamBadge, tasksBadge, canWorkAcute = true, canWorkGp = false, apptBadge = 0 }) {
+  // Hide Tere-internal chat tab for practice-scoped users (customer-side GPs).
+  // Per-practice chat is a separate build (needs team_messages.rural_practice_id
+  // column + server scoping). Until then, practice GPs have no chat tab —
+  // not Tere's team channel.
+  const isPracticeScoped = !!sessionStorage.getItem('providerRuralPracticeId')
   const items = [
     canWorkAcute && { id:'queue',    icon:'🏥', label:'Queue',    badge:queueBadge },
     canWorkGp    && { id:'appointments', icon:'🗓', label:'Appts', badge:apptBadge },
     { id:'tasks',    icon:'📋', label:'Tasks',    badge:tasksBadge },
     { id:'messages', icon:'✉️', label:'Messages', badge:msgBadge },
-    { id:'tere-chat',icon:'💬', label:'Chat',     badge:teamBadge },
+    !isPracticeScoped && { id:'tere-chat',icon:'💬', label:'Chat',     badge:teamBadge },
     { id:'pms',      icon:'📊', label:'PMS',      badge:notesBadge },
     { id:'menu',     icon:'☰',  label:'Menu',     badge:0 },
   ].filter(Boolean)

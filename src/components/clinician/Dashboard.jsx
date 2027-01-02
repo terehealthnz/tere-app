@@ -305,20 +305,30 @@ function DashboardTasksPanel({ navigate, onBadgeChange }) {
 }
 
 function DashTabSwitcher({ dashTab, setDashTab, teamBadge, tasksBadge, isSupervisor, isRMO }) {
+  // Practice-scoped users (SouthLink GPs working their own practice's overflow
+  // via our IT) are customers, not Tere Health workforce — hide tere-chat
+  // (Tere-internal team channel) and earnings (Tere payroll, they get paid by
+  // their practice). Detected by rural_practice_id set on the provider row.
+  const isPracticeScoped = !!sessionStorage.getItem('providerRuralPracticeId')
+
   const allTabs = useMemo(() => {
     const t = [
       ['queue',     'Queue'],
       ['tasks',     tasksBadge > 0 ? `📋 Tasks (${tasksBadge})` : '📋 Tasks'],
-      ['tere-chat', teamBadge > 0 ? `💬 Tere Chat (${teamBadge})` : '💬 Tere Chat'],
-      ['inbox',     '📥 Inbox'],
-      ['earnings',  '💰 Earnings'],
-      ['notes',     'Notes'],
     ]
+    if (!isPracticeScoped) {
+      t.push(['tere-chat', teamBadge > 0 ? `💬 Tere Chat (${teamBadge})` : '💬 Tere Chat'])
+    }
+    t.push(['inbox', '📥 Inbox'])
+    if (!isPracticeScoped) {
+      t.push(['earnings', '💰 Earnings'])
+    }
+    t.push(['notes', 'Notes'])
     if (isUS())       t.push(['licenses',       '🪪 State licenses'])
     if (isSupervisor) t.push(['supervision',    'Supervision'])
     if (isRMO)        t.push(['my-supervision', 'My supervision'])
     return t
-  }, [teamBadge, tasksBadge, isSupervisor, isRMO])
+  }, [teamBadge, tasksBadge, isSupervisor, isRMO, isPracticeScoped])
 
   const [pinned, setPinned] = useState(() => {
     try {
@@ -588,6 +598,13 @@ export default function Dashboard() {
         <span className="navbar-brand">Tere</span>
         <div className="navbar-right">
           <span style={{color:'rgba(255,255,255,.5)',fontSize:'.875rem'}}>{sessionStorage.getItem('providerDisplayName') || 'Clinician'}</span>
+          {sessionStorage.getItem('providerIsPracticeManager') === 'true' && sessionStorage.getItem('providerRuralPracticeId') && (
+            <button onClick={() => navigate('/practice-admin')}
+              title={sessionStorage.getItem('providerRuralPracticeName') ? `Switch to ${sessionStorage.getItem('providerRuralPracticeName')} admin view` : 'Switch to practice admin view'}
+              style={{background:'#0F766E',border:'none',color:'white',padding:'6px 12px',borderRadius:'6px',cursor:'pointer',fontSize:'.8125rem',fontWeight:600}}>
+              {sessionStorage.getItem('providerRuralPracticeName') || 'Practice'} admin
+            </button>
+          )}
           <button onClick={() => navigate('/clinician/profile')}
             style={{background:'rgba(255,255,255,.1)',border:'none',color:'rgba(255,255,255,.7)',padding:'6px 12px',borderRadius:'6px',cursor:'pointer',fontSize:'.8125rem'}}>
             My profile
